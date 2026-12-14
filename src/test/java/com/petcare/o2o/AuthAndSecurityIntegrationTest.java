@@ -1,0 +1,171 @@
+package com.petcare.o2o;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.petcare.o2o.module.auth.SecurityAuditLogRepository;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.http.MediaType;
+import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.MvcResult;
+
+@SpringBootTest
+@AutoConfigureMockMvc
+@ActiveProfiles("test")
+class AuthAndSecurityIntegrationTest {
+
+    @Autowired
+    private MockMvc mockMvc;
+
+    @Autowired
+    private ObjectMapper objectMapper;
+
+    @Autowired
+    private SecurityAuditLogRepository auditLogRepository;
+
+    private String loginAndGetToken(String email, String password) throws Exception {
+        MvcResult result = mockMvc.perform(post("/api/auth/login")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                    {"email": "%s", "password": "%s"}
+                    """.formatted(email, password)))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.accessToken").isNotEmpty())
+            .andReturn();
+        JsonNode json = objectMapper.readTree(result.getResponse().getContentAsString());
+        return json.get("accessToken").asText();
+    }
+
+    @Test
+    void seedAccountsCanLoginAndRetrieveProfile() throws Exception {
+        String customerToken = loginAndGetToken("minhanh@petcare.vn", "password123");
+        loginAndGetToken("staff@petcare.vn", "password123");
+        loginAndGetToken("admin@petcare.vn", "password123");
+
+        mockMvc.perform(get("/api/auth/me")
+                .header("Authorization", "Bearer " + customerToken))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.email").value("minhanh@petcare.vn"))
+            .andExpect(jsonPath("$.phone").value("0909 123 456"))
+            .andExpect(jsonPath("$.referralCode").value("PET_MINH99"))
+            .andExpect(jsonPath("$.role").value("CUSTOMER"));
+    }
+
+    @Test
+    void registerCreatesUserAndRejectsDuplicateEmail() throws Exception {
+        String uniqueEmail = "newpet_" + System.nanoTime() + "@petcare.vn";
+        String body = """
+            {
+              "fullName": "Trần Thảo Vy",
+              "email": "%s",
+              "phone": "0912345678",
+              "password": "secret123"
+            }
+            """.formatted(uniqueEmail);
+
+        MvcResult regRes = mockMvc.perform(post("/api/auth/register")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(body))
+            .andExpect(status().isCreated())
+            .andExpect(jsonPath("$.accessToken").isNotEmpty())
+            .andExpect(jsonPath("$.user.email").value(uniqueEmail))
+            .andExpect(jsonPath("$.user.phone").value("0912345678"))
+            .andExpect(jsonPath("$.user.referralCode").isNotEmpty())
+            .andReturn();
+
+        String token = objectMapper.readTree(regRes.getResponse().getContentAsString())
+            .get("accessToken").asText();
+
+        mockMvc.perform(get("/api/auth/me")
+                .header("Authorization", "Bearer " + token))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.fullName").value("Trần Thảo Vy"));
+
+        mockMvc.perform(post("/api/auth/register")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(body))
+            .andExpect(status().isConflict());
+    }
+
+    @Test
+    void anonymousGuestIsBlockedWith401OnProtectedEndpoints() throws Exception {
+        mockMvc.perform(post("/api/orders/checkout")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{}"))
+            .andExpect(status().isUnauthorized());
+
+        mockMvc.perform(get("/api/orders/me"))
+            .andExpect(status().isUnauthorized());
+
+        mockMvc.perform(get("/api/pets"))
+            .andExpect(status().isUnauthorized());
+
+        mockMvc.perform(get("/api/affiliate/summary"))
+            .andExpect(status().isUnauthorized());
+
+        mockMvc.perform(post("/api/reviews")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{}"))
+            .andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void customerIsForbiddenFromStaffAndAdminEndpointsAndLoggedAsAnomalous() throws Exception {
+        String customerToken = loginAndGetToken("minhanh@petcare.vn", "password123");
+        long beforeCount = auditLogRepository.count();
+
+        mockMvc.perform(post("/api/bookings/check-in")
+                .header("Authorization", "Bearer " + customerToken)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                    {"qrToken": "PETCARE-QR|FAKE"}
+                    """))
+            .andExpect(status().isForbidden());
+
+        mockMvc.perform(get("/api/admin/audit-logs")
+                .header("Authorization", "Bearer " + customerToken))
+            .andExpect(status().isForbidden());
+
+        assertThat(auditLogRepository.count()).isGreaterThanOrEqualTo(beforeCount + 2);
+    }
+
+    @Test
+    void bruteForceLoginCreatesAnomalousAuditLogVisibleToAdmin() throws Exception {
+        String bruteIp = "198.51.100.77";
+        for (int i = 0; i < 5; i++) {
+            mockMvc.perform(post("/api/auth/login")
+                    .header("X-Forwarded-For", bruteIp)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content("""
+                        {"email": "minhanh@petcare.vn", "password": "wrong-password-%d"}
+                        """.formatted(i)))
+                .andExpect(status().isUnauthorized());
+        }
+
+        String adminToken = loginAndGetToken("admin@petcare.vn", "password123");
+        MvcResult auditRes = mockMvc.perform(get("/api/admin/audit-logs?anomalousOnly=true&page=1&pageSize=20")
+                .header("Authorization", "Bearer " + adminToken))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.items").isArray())
+            .andReturn();
+
+        JsonNode items = objectMapper.readTree(auditRes.getResponse().getContentAsString()).get("items");
+        boolean foundBruteIp = false;
+        for (JsonNode item : items) {
+            if (bruteIp.equals(item.get("ipAddress").asText()) && item.get("isAnomalous").asBoolean()) {
+                foundBruteIp = true;
+                break;
+            }
+        }
+        assertThat(foundBruteIp).isTrue();
+    }
+}

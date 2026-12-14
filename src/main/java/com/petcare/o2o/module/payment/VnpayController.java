@@ -1,0 +1,271 @@
+package com.petcare.o2o.module.payment;
+
+import com.petcare.o2o.common.exception.BadRequestException;
+import com.petcare.o2o.common.exception.ResourceNotFoundException;
+import com.petcare.o2o.common.util.IpUtils;
+import com.petcare.o2o.module.auth.SecurityAuditService;
+import com.petcare.o2o.module.order.Order;
+import com.petcare.o2o.module.order.OrderLifecycleService;
+import com.petcare.o2o.module.order.OrderRepository;
+import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.tags.Tag;
+import jakarta.servlet.http.HttpServletRequest;
+import java.math.BigDecimal;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RestController;
+
+@RestController
+@RequestMapping("/api/payments/vnpay")
+@Tag(name = "VNPay Payment", description = "VNPay Sandbox IPN webhook and return verification")
+public class VnpayController {
+
+    private final VnpayService vnpayService;
+    private final PaymentTransactionRepository paymentTransactionRepository;
+    private final OrderRepository orderRepository;
+    private final OrderLifecycleService orderLifecycleService;
+    private final SecurityAuditService securityAuditService;
+
+    public VnpayController(
+        VnpayService vnpayService,
+        PaymentTransactionRepository paymentTransactionRepository,
+        OrderRepository orderRepository,
+        OrderLifecycleService orderLifecycleService,
+        SecurityAuditService securityAuditService
+    ) {
+        this.vnpayService = vnpayService;
+        this.paymentTransactionRepository = paymentTransactionRepository;
+        this.orderRepository = orderRepository;
+        this.orderLifecycleService = orderLifecycleService;
+        this.securityAuditService = securityAuditService;
+    }
+
+    @GetMapping("/ipn")
+    @Operation(summary = "VNPay IPN callback endpoint (HMAC-SHA512 verified, idempotent)")
+    public Map<String, String> handleIpn(
+        @RequestParam Map<String, String> params,
+        HttpServletRequest request
+    ) {
+        String ip = IpUtils.extractClientIp(request);
+        String ua = IpUtils.extractUserAgent(request);
+        String rawQuery = request.getQueryString() != null
+            ? request.getQueryString()
+            : vnpayService.buildCanonicalCallbackData(params);
+
+        if (!vnpayService.verifyCallbackSignature(params)) {
+            securityAuditService.record(
+                null,
+                "VNPAY_IPN_CHECKSUM",
+                ip,
+                ua,
+                "FAILED",
+                true,
+                "Invalid VNPay IPN HMAC checksum for txnRef=" + params.get("vnp_TxnRef")
+            );
+            return ipnResponse("97", "Invalid Checksum");
+        }
+
+        String txnRef = params.get("vnp_TxnRef");
+        if (txnRef == null || txnRef.isBlank()) {
+            return ipnResponse("01", "Order not Found");
+        }
+
+        PaymentTransaction txn = paymentTransactionRepository.findByTxnRef(txnRef).orElse(null);
+        if (txn == null) {
+            return ipnResponse("01", "Order not Found");
+        }
+
+        long expectedAmount = txn.getAmount().multiply(BigDecimal.valueOf(100)).longValue();
+        Long receivedAmount = parseLongOrNull(params.get("vnp_Amount"));
+        if (receivedAmount == null || receivedAmount.longValue() != expectedAmount) {
+            return ipnResponse("04", "Invalid Amount");
+        }
+
+        Order order = orderRepository.findById(txn.getOrderId()).orElse(null);
+        if (order == null) {
+            return ipnResponse("01", "Order not Found");
+        }
+
+        String vnpResponseCode = params.getOrDefault("vnp_ResponseCode", "");
+        String vnpTxnStatus = params.get("vnp_TransactionStatus");
+        String vnpTxnNo = params.get("vnp_TransactionNo");
+
+        if (!"PENDING_PAYMENT".equals(order.getStatus())) {
+            if ("CANCELLED".equals(order.getStatus()) && isSuccessCode(vnpResponseCode, vnpTxnStatus)) {
+                securityAuditService.record(
+                    order.getUserId(),
+                    "VNPAY_LATE_CONFLICT",
+                    ip,
+                    ua,
+                    "CONFLICT",
+                    true,
+                    "Late VNPay IPN after 5m expiry for order " + order.getOrderCode()
+                );
+            }
+            return ipnResponse("02", "Order already confirmed");
+        }
+
+        if (isSuccessCode(vnpResponseCode, vnpTxnStatus)) {
+            boolean confirmed = orderLifecycleService.confirmOrderPaid(
+                order.getId(),
+                txnRef,
+                vnpTxnNo,
+                vnpResponseCode,
+                rawQuery
+            );
+            if (!confirmed) {
+                return ipnResponse("02", "Order already confirmed");
+            }
+        } else {
+            orderLifecycleService.failOrderAndReleaseResources(
+                order.getId(),
+                txnRef,
+                vnpResponseCode,
+                rawQuery
+            );
+        }
+
+        return ipnResponse("00", "Confirm Success");
+    }
+
+    @GetMapping("/return")
+    @Operation(summary = "VNPay Return verification endpoint for frontend callback page")
+    public ResponseEntity<VnpayReturnResponse> handleReturn(
+        @RequestParam Map<String, String> params,
+        HttpServletRequest request
+    ) {
+        String ip = IpUtils.extractClientIp(request);
+        String ua = IpUtils.extractUserAgent(request);
+        String rawQuery = request.getQueryString() != null
+            ? request.getQueryString()
+            : vnpayService.buildCanonicalCallbackData(params);
+
+        if (!vnpayService.verifyCallbackSignature(params)) {
+            securityAuditService.record(
+                null,
+                "VNPAY_RETURN_CHECKSUM",
+                ip,
+                ua,
+                "FAILED",
+                true,
+                "Invalid VNPay return signature for txnRef=" + params.get("vnp_TxnRef")
+            );
+            throw new BadRequestException("Chữ ký phản hồi VNPay không hợp lệ (Invalid Checksum)");
+        }
+
+        String txnRef = params.get("vnp_TxnRef");
+        if (txnRef == null || txnRef.isBlank()) {
+            throw new BadRequestException("Thiếu mã giao dịch vnp_TxnRef");
+        }
+
+        PaymentTransaction txn = paymentTransactionRepository.findByTxnRef(txnRef)
+            .orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy giao dịch thanh toán"));
+
+        long expectedAmount = txn.getAmount().multiply(BigDecimal.valueOf(100)).longValue();
+        Long receivedAmount = parseLongOrNull(params.get("vnp_Amount"));
+        if (receivedAmount == null || receivedAmount.longValue() != expectedAmount) {
+            throw new BadRequestException("Số tiền thanh toán VNPay không khớp với đơn hàng");
+        }
+
+        Order order = orderRepository.findById(txn.getOrderId())
+            .orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy đơn hàng"));
+
+        String vnpResponseCode = params.getOrDefault("vnp_ResponseCode", "");
+        String vnpTxnStatus = params.get("vnp_TransactionStatus");
+        String vnpTxnNo = params.get("vnp_TransactionNo");
+
+        if ("PENDING_PAYMENT".equals(order.getStatus())) {
+            if (isSuccessCode(vnpResponseCode, vnpTxnStatus)) {
+                orderLifecycleService.confirmOrderPaid(
+                    order.getId(),
+                    txnRef,
+                    vnpTxnNo,
+                    vnpResponseCode,
+                    rawQuery
+                );
+            } else {
+                orderLifecycleService.failOrderAndReleaseResources(
+                    order.getId(),
+                    txnRef,
+                    vnpResponseCode,
+                    rawQuery
+                );
+            }
+            order = orderRepository.findById(order.getId()).orElse(order);
+        }
+
+        if ("PAID".equals(order.getStatus())) {
+            return ResponseEntity.ok(new VnpayReturnResponse(
+                true,
+                order.getOrderCode(),
+                order.getStatus(),
+                vnpResponseCode,
+                false,
+                "Thanh toán VNPay thành công"
+            ));
+        }
+
+        if ("CANCELLED".equals(order.getStatus()) && isSuccessCode(vnpResponseCode, vnpTxnStatus)) {
+            securityAuditService.record(
+                order.getUserId(),
+                "VNPAY_LATE_CONFLICT",
+                ip,
+                ua,
+                "CONFLICT",
+                true,
+                "Late VNPay return after 5m expiry for order " + order.getOrderCode()
+            );
+            return ResponseEntity.status(HttpStatus.CONFLICT).body(new VnpayReturnResponse(
+                false,
+                order.getOrderCode(),
+                order.getStatus(),
+                vnpResponseCode,
+                true,
+                "Đơn hàng đã hết hạn giữ chỗ 5 phút và tự động hủy trước khi thanh toán hoàn tất."
+            ));
+        }
+
+        return ResponseEntity.ok(new VnpayReturnResponse(
+            false,
+            order.getOrderCode(),
+            order.getStatus(),
+            vnpResponseCode,
+            false,
+            "Giao dịch thanh toán không thành công hoặc đã bị hủy"
+        ));
+    }
+
+    private boolean isSuccessCode(String vnpResponseCode, String vnpTxnStatus) {
+        return "00".equals(vnpResponseCode) && (vnpTxnStatus == null || vnpTxnStatus.isBlank() || "00".equals(vnpTxnStatus));
+    }
+
+    private Long parseLongOrNull(String raw) {
+        if (raw == null || raw.isBlank()) return null;
+        try {
+            return Long.parseLong(raw.trim());
+        } catch (NumberFormatException ex) {
+            return null;
+        }
+    }
+
+    private Map<String, String> ipnResponse(String code, String message) {
+        Map<String, String> body = new LinkedHashMap<>();
+        body.put("RspCode", code);
+        body.put("Message", message);
+        return body;
+    }
+
+    public record VnpayReturnResponse(
+        boolean success,
+        String orderCode,
+        String orderStatus,
+        String vnpResponseCode,
+        boolean lateConflict,
+        String message
+    ) {}
+}

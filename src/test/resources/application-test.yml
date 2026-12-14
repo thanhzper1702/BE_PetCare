@@ -1,0 +1,30 @@
+spring:
+  datasource:
+    url: jdbc:h2:mem:petcare_test;MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE;DEFAULT_NULL_ORDERING=HIGH;DB_CLOSE_DELAY=-1
+    driver-class-name: org.h2.Driver
+    username: sa
+    password:
+  jpa:
+    hibernate:
+      ddl-auto: validate
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+  mail:
+    username: ""
+
+app:
+  jwt:
+    secret: test-jwt-secret-key-at-least-64-bytes-long-for-hs256-signing-2026
+    expiration-ms: 86400000
+  security:
+    qr-hmac-secret: test-qr-hmac-secret-2026
+    invoice-hmac-secret: test-invoice-hmac-secret-2026
+  booking:
+    hold-minutes: 5
+    expiration-check-ms: 3600000
+  vnpay:
+    tmn-code: TESTTMN01
+    hash-secret: TESTVNPAYHASHSECRETKEY1234567890
+    pay-url: https://sandbox.vnpayment.vn/paymentv2/vpcpay.html
+    return-url: http://localhost:5173/payment/vnpay-return

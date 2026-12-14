@@ -1,0 +1,225 @@
+@startuml PetCare_O2O_Domain_Class_Diagram
+title PetCare O2O — Domain Class Diagram (BE_PetCare · Spring Boot 3 + Neon PostgreSQL)
+skinparam classAttributeIconSize 0
+skinparam linetype ortho
+
+class User <<Entity · Auth & Affiliate>> {
+  +UUID id
+  +String fullName
+  +String email
+  +String phone
+  +String passwordHash
+  +String role
+  +String referralCode
+  +Boolean verifyPassword(String raw)
+}
+
+class SecurityAuditLog <<Entity · Security>> {
+  +UUID id
+  +String action
+  +String ipAddress
+  +String status
+  +Boolean isAnomalous
+  +LocalDateTime createdAt
+  +void flagAnomaly(String reason)
+}
+
+class Branch <<Entity · Local SEO>> {
+  +UUID id
+  +String slug
+  +String name
+  +String address
+  +Double lat
+  +Double lng
+  +Double distanceToKm(Double lat, Double lng)
+}
+
+class TrackingEvent <<Entity · Telemetry & Anti-Fraud>> {
+  +UUID id
+  +String eventName
+  +String sessionId
+  +String entityType
+  +String entityId
+  +String utmSource
+  +String utmCampaign
+  +String refCode
+  +String deviceType
+  +Boolean isSuspicious
+  +LocalDateTime occurredAt
+}
+
+class BranchTimeSlot <<Entity · Concurrency @Version>> {
+  +UUID id
+  +LocalDate slotDate
+  +LocalTime startTime
+  +LocalTime endTime
+  +Integer maxCapacity
+  +Integer bookedCount
+  +Long version
+  +Boolean hasAvailableSpot()
+  +void reserveSlot()
+  +void releaseSlot()
+}
+
+class Order <<Aggregate Root · 5m Hold & Auto-Cancel>> {
+  +UUID id
+  +String orderCode
+  +String orderType
+  +String deliveryMethod
+  +String status
+  +BigDecimal discountAmount
+  +BigDecimal shippingFee
+  +BigDecimal totalAmount
+  +String utmSource
+  +String utmCampaign
+  +String refCode
+  +BigDecimal commissionAmount
+  +String invoiceSignature
+  +LocalDateTime expiresAt
+  +LocalDateTime createdAt
+  +void recalculateTotals()
+  +Boolean isExpired()
+  +void cancel(String reason)
+}
+
+class Booking <<Entity · QR Check-in>> {
+  +UUID id
+  +BigDecimal servicePriceSnapshot
+  +String status
+  +String qrToken
+  +String qrSignature
+  +LocalDateTime checkedInAt
+  +UUID checkedInByStaffId
+  +Boolean verifyQrSignature()
+  +void checkIn(UUID staffId)
+}
+
+class OrderItem <<Entity · Cross-Sell>> {
+  +UUID id
+  +String productNameSnapshot
+  +BigDecimal unitPriceSnapshot
+  +Integer quantity
+  +Boolean isCrossSell
+}
+
+class Voucher <<Entity · Promotion>> {
+  +UUID id
+  +String code
+  +String discountType
+  +BigDecimal discountValue
+  +BigDecimal maxDiscount
+  +BigDecimal minOrderValue
+  +Integer usageLimit
+  +Integer usedCount
+  +Boolean active
+  +Boolean isApplicable(BigDecimal subtotal)
+  +BigDecimal calcDiscount(BigDecimal subtotal)
+}
+
+class PaymentTransaction <<Entity · VNPay Sandbox>> {
+  +UUID id
+  +String txnRef
+  +BigDecimal amount
+  +String status
+  +String vnpResponseCode
+  +Boolean checksumVerified
+  +LocalDateTime createdAt
+  +Boolean verifyChecksum()
+}
+
+class CareReminder <<Entity · Retention Cron>> {
+  +UUID id
+  +String reminderType
+  +LocalDate dueDate
+  +String status
+  +LocalDateTime sentAt
+  +void markSent()
+}
+
+class ComboPackage <<Entity · O2O Bundle>> {
+  +UUID id
+  +String slug
+  +String name
+  +BigDecimal comboPrice
+  +BigDecimal calcSavings()
+}
+
+class Pet <<Entity · Pet Profile>> {
+  +UUID id
+  +String name
+  +String species
+  +BigDecimal weightKg
+  +LocalDate lastVaccineDate
+}
+
+class PetService <<Entity · Service Catalog>> {
+  +UUID id
+  +String slug
+  +String name
+  +String category
+  +String petType
+  +Integer durationMinutes
+  +BigDecimal price
+  +Integer reminderCycleDays
+}
+
+class Product <<Entity · Concurrency @Version>> {
+  +UUID id
+  +String slug
+  +String sku
+  +String name
+  +String category
+  +String petType
+  +BigDecimal price
+  +Integer stockQty
+  +Boolean isFlashSale
+  +Long version
+  +void deductStock(Integer qty)
+  +void restoreStock(Integer qty)
+}
+
+class Review <<Entity · Verified Review>> {
+  +UUID id
+  +String targetType
+  +Integer rating
+  +String comment
+  +Boolean verifiedPurchase
+  +LocalDateTime createdAt
+}
+
+User "0..1" --> "0..*" SecurityAuditLog : logs
+User "1" --> "0..*" Pet : owns
+User "1" --> "0..*" CareReminder : monitors
+User "0..*" --> "0..1" Branch : staff works at
+User "1" --> "0..*" Order : places (auth required)
+User "0..1" --> "0..*" Order : refers (affiliate)
+User "0..1" --> "0..*" TrackingEvent : triggers
+User "1" --> "0..*" Review : writes
+
+Branch "1" *-- "0..*" BranchTimeSlot : opens
+Branch "0..*" --> "0..*" PetService : offers
+BranchTimeSlot "1" --> "0..*" Booking : reserves
+
+Order "1" *-- "0..*" Booking : service bookings
+Order "1" *-- "0..*" OrderItem : product lines
+Order "0..1" --> "0..*" Review : verifies
+Order "0..*" --> "0..1" Voucher : applies
+Order "1" *-- "0..*" PaymentTransaction : pays via
+
+Booking "*" --> "1" Pet : cares for
+Booking "*" --> "0..1" CareReminder : schedules
+Booking "*" --> "1" PetService : snapshots
+
+OrderItem "*" --> "0..1" ComboPackage : from combo
+OrderItem "*" --> "1" Product : snapshots
+
+CareReminder "*" --> "1" Pet : reminds for
+CareReminder "*" --> "1" PetService : recommends
+
+ComboPackage "*" --> "1" PetService : includes
+ComboPackage "*" --> "1" Product : includes
+
+PetService "1" --> "0..*" Review : receives
+Product "1" --> "0..*" Review : receives
+
+@enduml

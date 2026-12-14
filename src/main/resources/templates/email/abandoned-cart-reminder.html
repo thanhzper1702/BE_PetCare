@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Giỏ hàng PetCare của bạn vẫn đang chờ</title>
+</head>
+<body style="margin:0;padding:0;background-color:#F7F7F8;font-family:'Segoe UI',Arial,sans-serif;color:#27272A;">
+  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="padding:24px 12px;">
+    <tr>
+      <td align="center">
+        <table role="presentation" width="600" cellspacing="0" cellpadding="0" style="max-width:600px;width:100%;background:#FFFFFF;border-radius:16px;overflow:hidden;border:1px solid #E5E7EB;">
+          <tr>
+            <td style="background:#111111;padding:24px 28px;color:#FFFFFF;">
+              <p style="margin:0;font-size:12px;letter-spacing:1px;text-transform:uppercase;color:#A1A1AA;font-weight:700;">PetCare · Nhắc giỏ hàng</p>
+              <h1 style="margin:8px 0 0;font-size:22px;line-height:1.3;">{{customerName}} ơi, bé cưng vẫn đang chờ lịch Spa &amp; đồ dùng yêu thích!</h1>
+            </td>
+          </tr>
+          <tr>
+            <td style="padding:24px 28px;">
+              <p style="margin:0 0 14px;font-size:15px;line-height:1.6;">
+                Chúng tôi thấy bạn còn <strong>{{itemCount}} mục</strong> chưa hoàn tất thanh toán (tổng trị giá <strong>{{cartTotal}}</strong>). Các khung giờ trống đẹp thường nhanh chóng được đặt kín!
+              </p>
+              <div style="background:#F7F7F8;border:1px solid #E5E7EB;border-radius:12px;padding:16px;margin-bottom:20px;text-align:center;">
+                <p style="margin:0 0 6px;font-size:13px;color:#111111;font-weight:700;">Ưu đãi dành riêng để hoàn tất ngay hôm nay</p>
+                <p style="margin:0;font-size:20px;font-weight:800;color:#1A73E8;letter-spacing:1px;">{{voucherCode}}</p>
+                <p style="margin:6px 0 0;font-size:13px;color:#52525B;">{{voucherDescription}}</p>
+              </div>
+              <table role="presentation" cellspacing="0" cellpadding="0" style="margin:0 auto;">
+                <tr>
+                  <td style="border-radius:9999px;background:#1A73E8;">
+                    <a href="{{resumeCartUtmUrl}}" style="display:inline-block;padding:13px 26px;color:#FFFFFF;font-size:15px;font-weight:700;text-decoration:none;">
+                      Quay lại Giỏ hàng &amp; Hoàn tất ngay
+                    </a>
+                  </td>
+                </tr>
+              </table>
+            </td>
+          </tr>
+          <tr>
+            <td style="background:#F7F7F8;padding:16px 28px;font-size:12px;color:#52525B;text-align:center;border-top:1px solid #E5E7EB;">
+              PetCare · Bạn nhận được email này vì đã lưu sản phẩm hoặc lịch hẹn trong giỏ hàng.
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>

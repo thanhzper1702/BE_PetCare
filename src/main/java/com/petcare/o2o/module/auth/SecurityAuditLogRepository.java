@@ -1,0 +1,15 @@
+package com.petcare.o2o.module.auth;
+
+import java.time.LocalDateTime;
+import java.util.UUID;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
+import org.springframework.data.jpa.repository.JpaRepository;
+
+public interface SecurityAuditLogRepository extends JpaRepository<SecurityAuditLog, UUID> {
+    long countByIpAddressAndActionAndCreatedAtAfter(String ipAddress, String action, LocalDateTime after);
+
+    Page<SecurityAuditLog> findByIsAnomalousTrueOrderByCreatedAtDesc(Pageable pageable);
+
+    Page<SecurityAuditLog> findAllByOrderByCreatedAtDesc(Pageable pageable);
+}
