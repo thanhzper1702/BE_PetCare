@@ -26,6 +26,9 @@ public class Pet {
     @Column(nullable = false, length = 20)
     private String species;
 
+    @Column(length = 120)
+    private String breed;
+
     @Column(name = "weight_kg", nullable = false, precision = 6, scale = 2)
     private BigDecimal weightKg;
 
@@ -78,6 +81,14 @@ public class Pet {
 
     public void setSpecies(String species) {
         this.species = species;
+    }
+
+    public String getBreed() {
+        return breed;
+    }
+
+    public void setBreed(String breed) {
+        this.breed = breed;
     }
 
     public BigDecimal getWeightKg() {

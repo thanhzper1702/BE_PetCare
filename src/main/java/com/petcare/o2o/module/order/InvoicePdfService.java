@@ -13,6 +13,7 @@ import com.lowagie.text.pdf.PdfPTable;
 import com.lowagie.text.pdf.PdfWriter;
 import com.petcare.o2o.common.exception.ForbiddenException;
 import com.petcare.o2o.common.exception.ResourceNotFoundException;
+import com.petcare.o2o.common.exception.UnauthorizedException;
 import com.petcare.o2o.common.security.UserPrincipal;
 import com.petcare.o2o.module.booking.Booking;
 import com.petcare.o2o.module.booking.BookingRepository;
@@ -50,6 +51,7 @@ public class InvoicePdfService {
     private final BranchRepository branchRepository;
     private final PetServiceRepository petServiceRepository;
     private final QrTokenService qrTokenService;
+    private final OrderMapperService orderMapperService;
 
     public InvoicePdfService(
         OrderRepository orderRepository,
@@ -57,7 +59,8 @@ public class InvoicePdfService {
         BookingRepository bookingRepository,
         BranchRepository branchRepository,
         PetServiceRepository petServiceRepository,
-        QrTokenService qrTokenService
+        QrTokenService qrTokenService,
+        OrderMapperService orderMapperService
     ) {
         this.orderRepository = orderRepository;
         this.orderItemRepository = orderItemRepository;
@@ -65,15 +68,26 @@ public class InvoicePdfService {
         this.branchRepository = branchRepository;
         this.petServiceRepository = petServiceRepository;
         this.qrTokenService = qrTokenService;
+        this.orderMapperService = orderMapperService;
     }
 
     @Transactional(readOnly = true)
     public byte[] generateInvoicePdf(UUID orderId, UserPrincipal principal) {
+        return generateInvoicePdf(orderId, principal, null);
+    }
+
+    @Transactional(readOnly = true)
+    public byte[] generateInvoicePdf(UUID orderId, UserPrincipal principal, String urlSig) {
+        if (principal == null && (urlSig == null || urlSig.isBlank())) {
+            throw new UnauthorizedException("Vui lòng đăng nhập để tải hóa đơn.");
+        }
         Order order = orderRepository.findById(orderId)
             .orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy đơn hàng."));
 
-        boolean isAdmin = "ADMIN".equals(principal.getRole());
-        if (!isAdmin && !order.getUserId().equals(principal.getId())) {
+        boolean hasValidSig = urlSig != null && !urlSig.isBlank() && orderMapperService.verifyInvoiceUrlSignature(order, urlSig);
+        boolean isOwnerOrAdmin = principal != null
+            && ("ADMIN".equals(principal.getRole()) || order.getUserId().equals(principal.getId()));
+        if (!isOwnerOrAdmin && !hasValidSig) {
             throw new ForbiddenException("Bạn không có quyền tải hóa đơn của đơn hàng này.");
         }
 

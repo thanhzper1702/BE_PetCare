@@ -1,6 +1,11 @@
 package com.petcare.o2o.module.pet;
 
+import com.petcare.o2o.common.exception.BadRequestException;
+import com.petcare.o2o.common.exception.ConflictException;
+import com.petcare.o2o.common.exception.ForbiddenException;
+import com.petcare.o2o.common.exception.ResourceNotFoundException;
 import com.petcare.o2o.common.security.UserPrincipal;
+import com.petcare.o2o.module.booking.BookingRepository;
 import com.petcare.o2o.module.pet.PetDtos.CreatePetRequest;
 import com.petcare.o2o.module.pet.PetDtos.PetDto;
 import java.math.BigDecimal;
@@ -15,9 +20,11 @@ import org.springframework.transaction.annotation.Transactional;
 public class PetProfileService {
 
     private final PetRepository petRepository;
+    private final BookingRepository bookingRepository;
 
-    public PetProfileService(PetRepository petRepository) {
+    public PetProfileService(PetRepository petRepository, BookingRepository bookingRepository) {
         this.petRepository = petRepository;
+        this.bookingRepository = bookingRepository;
     }
 
     @Transactional(readOnly = true)
@@ -31,12 +38,50 @@ public class PetProfileService {
     public PetDto createPet(UserPrincipal principal, CreatePetRequest req) {
         Pet pet = new Pet();
         pet.setUserId(principal.getId());
+        applyFields(pet, req);
+        return PetDto.from(petRepository.save(pet));
+    }
+
+    @Transactional
+    public PetDto updatePet(UserPrincipal principal, UUID petId, CreatePetRequest req) {
+        Pet pet = petRepository.findById(petId)
+            .orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy hồ sơ thú cưng."));
+        if (!pet.getUserId().equals(principal.getId())) {
+            throw new ForbiddenException("Bạn không có quyền chỉnh sửa hồ sơ thú cưng này.");
+        }
+        applyFields(pet, req);
+        return PetDto.from(petRepository.save(pet));
+    }
+
+    @Transactional
+    public void deletePet(UserPrincipal principal, UUID petId) {
+        Pet pet = petRepository.findById(petId)
+            .orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy hồ sơ thú cưng."));
+        if (!pet.getUserId().equals(principal.getId())) {
+            throw new ForbiddenException("Bạn không có quyền xóa hồ sơ thú cưng này.");
+        }
+        if (bookingRepository.existsByPetId(petId)) {
+            throw new ConflictException("Không thể xóa hồ sơ thú cưng đã phát sinh lịch hẹn trên hệ thống.");
+        }
+        petRepository.delete(pet);
+    }
+
+    private void applyFields(Pet pet, CreatePetRequest req) {
+        String normalizedType = normalizePetType(req.petType());
         pet.setName(req.name().trim());
-        pet.setSpecies(req.species().trim().toUpperCase(Locale.ROOT));
+        pet.setSpecies(normalizedType);
+        pet.setBreed(req.breed() != null && !req.breed().isBlank() ? req.breed().trim() : null);
         pet.setWeightKg(req.weightKg());
         pet.setLastVaccineDate(req.lastVaccineDate());
-        pet.setNotes(req.notes());
-        return PetDto.from(petRepository.save(pet));
+        pet.setNotes(req.notes() != null && !req.notes().isBlank() ? req.notes().trim() : null);
+    }
+
+    private String normalizePetType(String raw) {
+        String upper = raw == null ? "DOG" : raw.trim().toUpperCase(Locale.ROOT);
+        if (!"DOG".equals(upper) && !"CAT".equals(upper)) {
+            throw new BadRequestException("Loài thú cưng chỉ hỗ trợ DOG hoặc CAT.");
+        }
+        return upper;
     }
 
     @Transactional

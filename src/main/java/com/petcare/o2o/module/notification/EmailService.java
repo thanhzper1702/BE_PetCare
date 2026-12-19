@@ -9,8 +9,10 @@ import com.petcare.o2o.module.branch.Branch;
 import com.petcare.o2o.module.branch.BranchRepository;
 import com.petcare.o2o.module.catalog.PetService;
 import com.petcare.o2o.module.catalog.PetServiceRepository;
+import com.petcare.o2o.module.order.InvoicePdfService;
 import com.petcare.o2o.module.order.Order;
 import com.petcare.o2o.module.order.OrderItemRepository;
+import com.petcare.o2o.module.order.OrderMapperService;
 import com.petcare.o2o.module.order.OrderRepository;
 import jakarta.mail.internet.MimeMessage;
 import java.math.BigDecimal;
@@ -25,6 +27,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.core.io.ByteArrayResource;
 import org.springframework.mail.javamail.JavaMailSender;
 import org.springframework.mail.javamail.MimeMessageHelper;
 import org.springframework.scheduling.annotation.Async;
@@ -37,6 +40,7 @@ public class EmailService {
     private static final Logger log = LoggerFactory.getLogger(EmailService.class);
     private static final DateTimeFormatter DATE_VN = DateTimeFormatter.ofPattern("dd/MM/yyyy");
     private static final DateTimeFormatter TIME_HM = DateTimeFormatter.ofPattern("HH:mm");
+    private static final String QR_CONTENT_ID = "qrCheckin";
 
     private final OrderRepository orderRepository;
     private final OrderItemRepository orderItemRepository;
@@ -44,6 +48,8 @@ public class EmailService {
     private final BranchRepository branchRepository;
     private final PetServiceRepository petServiceRepository;
     private final QrTokenService qrTokenService;
+    private final OrderMapperService orderMapperService;
+    private final InvoicePdfService invoicePdfService;
     private final HtmlTemplateRenderer renderer;
     private final AppProperties appProperties;
     private final ObjectProvider<JavaMailSender> mailSenderProvider;
@@ -56,6 +62,8 @@ public class EmailService {
         BranchRepository branchRepository,
         PetServiceRepository petServiceRepository,
         QrTokenService qrTokenService,
+        OrderMapperService orderMapperService,
+        InvoicePdfService invoicePdfService,
         HtmlTemplateRenderer renderer,
         AppProperties appProperties,
         ObjectProvider<JavaMailSender> mailSenderProvider,
@@ -67,17 +75,28 @@ public class EmailService {
         this.branchRepository = branchRepository;
         this.petServiceRepository = petServiceRepository;
         this.qrTokenService = qrTokenService;
+        this.orderMapperService = orderMapperService;
+        this.invoicePdfService = invoicePdfService;
         this.renderer = renderer;
         this.appProperties = appProperties;
         this.mailSenderProvider = mailSenderProvider;
         this.mailUsername = mailUsername;
     }
 
-    @Async
+    public record OrderConfirmedEmailPayload(
+        String toEmail,
+        String subject,
+        String htmlBody,
+        String orderCode,
+        String invoicePdfUrl,
+        byte[] inlineQrPng,
+        byte[] invoicePdfBytes
+    ) {}
+
     @Transactional(readOnly = true)
-    public void sendOrderConfirmedEmail(UUID orderId) {
+    public OrderConfirmedEmailPayload buildOrderConfirmedEmailPayload(UUID orderId) {
         Order order = orderRepository.findById(orderId).orElse(null);
-        if (order == null) return;
+        if (order == null) return null;
 
         List<Booking> bookings = bookingRepository.findByOrderId(orderId);
         Booking firstBooking = bookings.isEmpty() ? null : bookings.get(0);
@@ -88,8 +107,10 @@ public class EmailService {
         String branchAddress = "Nhận hàng / Giao tận nơi";
         String bookingTime = "—";
         String bookingDate = order.getCreatedAt().format(DATE_VN);
+        byte[] qrPngBytes = null;
         String qrCodeImageUrl = "";
         String qrToken = "";
+        String qrBlockStyle = "display:none;";
 
         if (firstBooking != null) {
             PetService srv = petServiceRepository.findById(firstBooking.getServiceId()).orElse(null);
@@ -100,15 +121,33 @@ public class EmailService {
             branchAddress = br != null ? br.getAddress() : "";
             bookingTime = firstBooking.getStartTime().format(TIME_HM) + " - " + firstBooking.getEndTime().format(TIME_HM);
             bookingDate = firstBooking.getBookingDate().format(DATE_VN);
-            String sig = qrTokenService.signQrImageQuery(firstBooking.getId());
-            qrCodeImageUrl = baseUrl() + "/api/qr/" + firstBooking.getId() + ".png?sig=" + sig;
+            qrPngBytes = qrTokenService.generateQrPng(firstBooking.getQrToken(), 220);
+            qrCodeImageUrl = "cid:" + QR_CONTENT_ID;
             qrToken = firstBooking.getQrToken();
+            qrBlockStyle = "";
         }
+
+        String invoiceSig = orderMapperService.computeInvoiceUrlSignature(order);
+        String invoicePdfUrl = baseUrl() + "/api/orders/" + order.getId() + "/invoice.pdf?sig=" + invoiceSig;
+
+        byte[] pdfBytes = null;
+        try {
+            pdfBytes = invoicePdfService.generateInvoicePdf(order.getId(), null, invoiceSig);
+        } catch (Exception ex) {
+            log.warn("Không thể tạo PDF đính kèm cho đơn {}: {}", order.getOrderCode(), ex.getMessage());
+        }
+
+        String totalFormatted = formatVnd(order.getTotalAmount());
+        boolean isPayAtStore = "PAY_AT_STORE".equalsIgnoreCase(order.getPaymentMethod());
+        String paymentMethodLabel = isPayAtStore ? "Thanh toán tại chi nhánh / COD" : "VNPay";
+        String paymentVerb = isPayAtStore ? "đã được xác nhận giữ chỗ" : "đã hoàn tất thanh toán";
 
         Map<String, String> vars = new HashMap<>();
         vars.put("customerName", order.getCustomerName());
         vars.put("orderCode", order.getOrderCode());
-        vars.put("totalAmount", formatVnd(order.getTotalAmount()));
+        vars.put("totalAmount", totalFormatted);
+        vars.put("paymentMethodLabel", paymentMethodLabel);
+        vars.put("paymentVerb", paymentVerb);
         vars.put("serviceName", serviceName);
         vars.put("petName", petName);
         vars.put("branchName", branchName);
@@ -117,10 +156,35 @@ public class EmailService {
         vars.put("bookingDate", bookingDate);
         vars.put("qrCodeImageUrl", qrCodeImageUrl);
         vars.put("qrToken", qrToken);
-        vars.put("invoicePdfUrl", baseUrl() + "/api/orders/" + order.getId() + "/invoice.pdf");
+        vars.put("qrBlockStyle", qrBlockStyle);
+        vars.put("invoicePdfUrl", invoicePdfUrl);
 
         String html = renderer.render("templates/email/booking-order-confirmed.html", vars);
-        sendHtml(order.getCustomerEmail(), "Xác nhận Đơn hàng #" + order.getOrderCode() + " - PetCare O2O", html);
+        String subject = "Xác nhận Đơn hàng #" + order.getOrderCode() + " - PetCare O2O";
+        return new OrderConfirmedEmailPayload(
+            order.getCustomerEmail(),
+            subject,
+            html,
+            order.getOrderCode(),
+            invoicePdfUrl,
+            qrPngBytes,
+            pdfBytes
+        );
+    }
+
+    @Async
+    @Transactional(readOnly = true)
+    public void sendOrderConfirmedEmail(UUID orderId) {
+        OrderConfirmedEmailPayload payload = buildOrderConfirmedEmailPayload(orderId);
+        if (payload == null) return;
+        sendHtmlWithAttachments(
+            payload.toEmail(),
+            payload.subject(),
+            payload.htmlBody(),
+            payload.inlineQrPng(),
+            "petcare-invoice-" + payload.orderCode() + ".pdf",
+            payload.invoicePdfBytes()
+        );
     }
 
     public void sendAbandonedOrderEmail(Order order, int itemCount) {
@@ -167,6 +231,17 @@ public class EmailService {
     }
 
     private void sendHtml(String to, String subject, String htmlBody) {
+        sendHtmlWithAttachments(to, subject, htmlBody, null, null, null);
+    }
+
+    private void sendHtmlWithAttachments(
+        String to,
+        String subject,
+        String htmlBody,
+        byte[] inlineQrPng,
+        String pdfFilename,
+        byte[] pdfBytes
+    ) {
         JavaMailSender sender = mailSenderProvider.getIfAvailable();
         if (sender == null || mailUsername == null || mailUsername.isBlank()) {
             log.info("[Email Dry-Run] To={}, Subject='{}' (MAIL_USERNAME chưa cấu hình)", to, subject);
@@ -174,11 +249,21 @@ public class EmailService {
         }
         try {
             MimeMessage msg = sender.createMimeMessage();
-            MimeMessageHelper helper = new MimeMessageHelper(msg, true, "UTF-8");
+            MimeMessageHelper helper = new MimeMessageHelper(
+                msg,
+                MimeMessageHelper.MULTIPART_MODE_MIXED_RELATED,
+                "UTF-8"
+            );
             helper.setFrom(mailUsername);
             helper.setTo(to);
             helper.setSubject(subject);
             helper.setText(htmlBody, true);
+            if (inlineQrPng != null && inlineQrPng.length > 0) {
+                helper.addInline(QR_CONTENT_ID, new ByteArrayResource(inlineQrPng), "image/png");
+            }
+            if (pdfBytes != null && pdfBytes.length > 0 && pdfFilename != null) {
+                helper.addAttachment(pdfFilename, new ByteArrayResource(pdfBytes), "application/pdf");
+            }
             sender.send(msg);
             log.info("Đã gửi email '{}' tới {}", subject, to);
         } catch (Exception ex) {

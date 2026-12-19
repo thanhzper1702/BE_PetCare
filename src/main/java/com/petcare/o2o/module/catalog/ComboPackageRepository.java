@@ -11,4 +11,8 @@ public interface ComboPackageRepository extends JpaRepository<ComboPackage, UUID
     Optional<ComboPackage> findByCode(String code);
 
     Optional<ComboPackage> findBySlug(String slug);
+
+    boolean existsByProductId(UUID productId);
+
+    boolean existsByServiceId(UUID serviceId);
 }

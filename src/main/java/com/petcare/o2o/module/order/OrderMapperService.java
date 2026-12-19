@@ -1,5 +1,6 @@
 package com.petcare.o2o.module.order;
 
+import com.petcare.o2o.common.util.HmacUtil;
 import com.petcare.o2o.config.AppProperties;
 import com.petcare.o2o.module.booking.Booking;
 import com.petcare.o2o.module.booking.BookingRepository;
@@ -10,6 +11,8 @@ import com.petcare.o2o.module.catalog.PetServiceRepository;
 import com.petcare.o2o.module.order.OrderDtos.OrderBookingDto;
 import com.petcare.o2o.module.order.OrderDtos.OrderProductItemDto;
 import com.petcare.o2o.module.order.OrderDtos.OrderRecordDto;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.time.format.DateTimeFormatter;
 import java.util.List;
 import java.util.Map;
@@ -43,6 +46,24 @@ public class OrderMapperService {
         this.appProperties = appProperties;
     }
 
+    public String computeInvoiceUrlSignature(Order order) {
+        return HmacUtil.hmacSha256Hex(
+            appProperties.security().invoiceHmacSecret(),
+            "INVOICE:" + order.getId() + ":" + order.getOrderCode()
+        );
+    }
+
+    public boolean verifyInvoiceUrlSignature(Order order, String providedSig) {
+        if (order == null || providedSig == null || providedSig.isBlank()) {
+            return false;
+        }
+        String expected = computeInvoiceUrlSignature(order);
+        return MessageDigest.isEqual(
+            expected.getBytes(StandardCharsets.UTF_8),
+            providedSig.trim().getBytes(StandardCharsets.UTF_8)
+        );
+    }
+
     @Transactional(readOnly = true)
     public List<OrderRecordDto> toOrderRecordDtos(List<Order> orders) {
         if (orders.isEmpty()) return List.of();
@@ -73,6 +94,8 @@ public class OrderMapperService {
             List<OrderBookingDto> bkDtos = bookingsByOrder.getOrDefault(ord.getId(), List.of()).stream()
                 .map(bk -> new OrderBookingDto(
                     bk.getId().toString(),
+                    bk.getServiceId().toString(),
+                    bk.getBranchId().toString(),
                     serviceNames.getOrDefault(bk.getServiceId(), "Dịch vụ PetCare"),
                     branchNames.getOrDefault(bk.getBranchId(), "PetCare"),
                     bk.getBookingDate().toString(),
@@ -80,10 +103,12 @@ public class OrderMapperService {
                     bk.getEndTime().format(HH_MM),
                     bk.getPetNameSnapshot(),
                     bk.getStatus(),
+                    bk.getServicePriceSnapshot(),
                     bk.getQrToken()
                 ))
                 .toList();
 
+            String sig = computeInvoiceUrlSignature(ord);
             return new OrderRecordDto(
                 ord.getId().toString(),
                 ord.getOrderCode(),
@@ -95,10 +120,12 @@ public class OrderMapperService {
                 ord.getShippingFee(),
                 ord.getTotalAmount(),
                 ord.getDeliveryMethod(),
+                ord.getPaymentMethod(),
+                ord.getShippingAddress(),
                 ord.getVoucherCode(),
                 ord.getUtmSource(),
                 ord.getRefCode(),
-                baseUrl + "/api/orders/" + ord.getId() + "/invoice.pdf",
+                baseUrl + "/api/orders/" + ord.getId() + "/invoice.pdf?sig=" + sig,
                 prodDtos,
                 bkDtos
             );

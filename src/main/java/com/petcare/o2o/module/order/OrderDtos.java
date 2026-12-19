@@ -15,6 +15,35 @@ public final class OrderDtos {
 
     private OrderDtos() {}
 
+    public record VoucherRuleDto(
+        String code,
+        String description,
+        BigDecimal minSubtotal,
+        Integer discountPercent,
+        BigDecimal maxDiscount,
+        BigDecimal flatDiscount,
+        boolean active,
+        int usageCount,
+        Integer usageLimit,
+        LocalDateTime expiresAt
+    ) {
+        public static VoucherRuleDto from(Voucher v) {
+            boolean isPercent = !"FLAT".equalsIgnoreCase(v.getDiscountType());
+            return new VoucherRuleDto(
+                v.getCode(),
+                v.getDescription(),
+                v.getMinOrderValue(),
+                isPercent && v.getDiscountValue() != null ? v.getDiscountValue().intValue() : null,
+                v.getMaxDiscount(),
+                !isPercent ? v.getDiscountValue() : null,
+                Boolean.TRUE.equals(v.getActive()),
+                v.getUsedCount() != null ? v.getUsedCount() : 0,
+                v.getUsageLimit(),
+                v.getExpiresAt()
+            );
+        }
+    }
+
     public record VoucherValidateRequest(
         @NotBlank(message = "Vui lòng nhập mã giảm giá")
         String code,
@@ -76,6 +105,8 @@ public final class OrderDtos {
         @NotBlank(message = "Vui lòng chọn phương thức nhận hàng")
         String deliveryMethod,
         String shippingAddress,
+        String pickupBranchId,
+        String paymentMethod,
         String voucherCode,
         @Valid List<ProductLineRequest> productItems,
         @Valid List<BookingLineRequest> bookingItems,
@@ -99,6 +130,8 @@ public final class OrderDtos {
 
     public record OrderBookingDto(
         String bookingId,
+        String serviceId,
+        String branchId,
         String serviceName,
         String branchName,
         String bookingDate,
@@ -106,6 +139,7 @@ public final class OrderDtos {
         String endTime,
         String petName,
         String status,
+        BigDecimal unitPrice,
         String qrToken
     ) {}
 
@@ -120,6 +154,8 @@ public final class OrderDtos {
         BigDecimal shippingFee,
         BigDecimal totalAmount,
         String deliveryMethod,
+        String paymentMethod,
+        String shippingAddress,
         String voucherCode,
         String utmSource,
         String refCode,

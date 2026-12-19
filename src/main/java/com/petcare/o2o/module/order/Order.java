@@ -28,6 +28,12 @@ public class Order {
     @Column(name = "delivery_method", nullable = false, length = 30)
     private String deliveryMethod;
 
+    @Column(name = "payment_method", nullable = false, length = 30)
+    private String paymentMethod = "VNPAY";
+
+    @Column(name = "pickup_branch_id")
+    private UUID pickupBranchId;
+
     @Column(nullable = false, length = 30)
     private String status;
 
@@ -108,6 +114,7 @@ public class Order {
         if (id == null) id = UUID.randomUUID();
         if (createdAt == null) createdAt = LocalDateTime.now();
         if (utmSource == null || utmSource.isBlank()) utmSource = "direct";
+        if (paymentMethod == null || paymentMethod.isBlank()) paymentMethod = "VNPAY";
         if (crossSellDiscount == null) crossSellDiscount = BigDecimal.ZERO;
         if (voucherDiscount == null) voucherDiscount = BigDecimal.ZERO;
         if (discountAmount == null) discountAmount = BigDecimal.ZERO;
@@ -370,5 +377,21 @@ public class Order {
 
     public void setCreatedAt(LocalDateTime createdAt) {
         this.createdAt = createdAt;
+    }
+
+    public String getPaymentMethod() {
+        return paymentMethod;
+    }
+
+    public void setPaymentMethod(String paymentMethod) {
+        this.paymentMethod = paymentMethod;
+    }
+
+    public UUID getPickupBranchId() {
+        return pickupBranchId;
+    }
+
+    public void setPickupBranchId(UUID pickupBranchId) {
+        this.pickupBranchId = pickupBranchId;
     }
 }

@@ -5,7 +5,9 @@ import com.petcare.o2o.common.exception.ResourceNotFoundException;
 import com.petcare.o2o.common.util.IpUtils;
 import com.petcare.o2o.module.auth.SecurityAuditService;
 import com.petcare.o2o.module.order.Order;
+import com.petcare.o2o.module.order.OrderDtos.OrderRecordDto;
 import com.petcare.o2o.module.order.OrderLifecycleService;
+import com.petcare.o2o.module.order.OrderMapperService;
 import com.petcare.o2o.module.order.OrderRepository;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -29,6 +31,7 @@ public class VnpayController {
     private final PaymentTransactionRepository paymentTransactionRepository;
     private final OrderRepository orderRepository;
     private final OrderLifecycleService orderLifecycleService;
+    private final OrderMapperService orderMapperService;
     private final SecurityAuditService securityAuditService;
 
     public VnpayController(
@@ -36,12 +39,14 @@ public class VnpayController {
         PaymentTransactionRepository paymentTransactionRepository,
         OrderRepository orderRepository,
         OrderLifecycleService orderLifecycleService,
+        OrderMapperService orderMapperService,
         SecurityAuditService securityAuditService
     ) {
         this.vnpayService = vnpayService;
         this.paymentTransactionRepository = paymentTransactionRepository;
         this.orderRepository = orderRepository;
         this.orderLifecycleService = orderLifecycleService;
+        this.orderMapperService = orderMapperService;
         this.securityAuditService = securityAuditService;
     }
 
@@ -139,6 +144,32 @@ public class VnpayController {
         @RequestParam Map<String, String> params,
         HttpServletRequest request
     ) {
+        String method = params.get("method");
+        if ("PAY_AT_STORE".equalsIgnoreCase(method)) {
+            String txnRef = params.get("vnp_TxnRef");
+            if (txnRef == null || txnRef.isBlank()) {
+                throw new BadRequestException("Thiếu mã đơn hàng vnp_TxnRef");
+            }
+            Order order = orderRepository.findByOrderCode(txnRef.trim())
+                .orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy đơn hàng"));
+            if (!"PAY_AT_STORE".equals(order.getPaymentMethod())) {
+                throw new BadRequestException("Đơn hàng này yêu cầu xác thực thanh toán VNPay.");
+            }
+            OrderRecordDto orderDto = orderMapperService.toOrderRecordDto(order);
+            boolean activeOrder = !"CANCELLED".equals(order.getStatus()) && !"FAILED".equals(order.getStatus());
+            return ResponseEntity.ok(new VnpayReturnResponse(
+                activeOrder,
+                order.getOrderCode(),
+                order.getStatus(),
+                "00",
+                false,
+                activeOrder
+                    ? "Đã tiếp nhận đơn #" + order.getOrderCode() + "! Bạn sẽ thanh toán khi đến chi nhánh hoặc nhận hàng."
+                    : "Đơn hàng #" + order.getOrderCode() + " đã bị hủy.",
+                orderDto
+            ));
+        }
+
         String ip = IpUtils.extractClientIp(request);
         String ua = IpUtils.extractUserAgent(request);
         String rawQuery = request.getQueryString() != null
@@ -199,6 +230,8 @@ public class VnpayController {
             order = orderRepository.findById(order.getId()).orElse(order);
         }
 
+        OrderRecordDto orderDto = orderMapperService.toOrderRecordDto(order);
+
         if ("PAID".equals(order.getStatus())) {
             return ResponseEntity.ok(new VnpayReturnResponse(
                 true,
@@ -206,7 +239,8 @@ public class VnpayController {
                 order.getStatus(),
                 vnpResponseCode,
                 false,
-                "Thanh toán VNPay thành công"
+                "Thanh toán VNPay thành công! Email xác nhận kèm mã QR check-in đã được gửi đến bạn.",
+                orderDto
             ));
         }
 
@@ -226,7 +260,8 @@ public class VnpayController {
                 order.getStatus(),
                 vnpResponseCode,
                 true,
-                "Đơn hàng đã hết hạn giữ chỗ 5 phút và tự động hủy trước khi thanh toán hoàn tất."
+                "Đơn hàng đã hết hạn giữ chỗ 5 phút và tự động hủy trước khi thanh toán hoàn tất.",
+                orderDto
             ));
         }
 
@@ -236,7 +271,8 @@ public class VnpayController {
             order.getStatus(),
             vnpResponseCode,
             false,
-            "Giao dịch thanh toán không thành công hoặc đã bị hủy"
+            "Giao dịch thanh toán không thành công hoặc đã bị hủy",
+            orderDto
         ));
     }
 
@@ -266,6 +302,7 @@ public class VnpayController {
         String orderStatus,
         String vnpResponseCode,
         boolean lateConflict,
-        String message
+        String message,
+        OrderRecordDto order
     ) {}
 }

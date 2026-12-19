@@ -1,5 +1,9 @@
 package com.petcare.o2o.module.order;
 
+import com.petcare.o2o.common.exception.ConflictException;
+import com.petcare.o2o.common.exception.ForbiddenException;
+import com.petcare.o2o.common.exception.ResourceNotFoundException;
+import com.petcare.o2o.common.security.UserPrincipal;
 import com.petcare.o2o.common.util.HmacUtil;
 import com.petcare.o2o.config.AppProperties;
 import com.petcare.o2o.module.booking.Booking;
@@ -9,6 +13,8 @@ import com.petcare.o2o.module.catalog.PetService;
 import com.petcare.o2o.module.catalog.PetServiceRepository;
 import com.petcare.o2o.module.catalog.ProductRepository;
 import com.petcare.o2o.module.notification.EmailService;
+import com.petcare.o2o.module.notification.NotificationService;
+import com.petcare.o2o.module.order.OrderDtos.OrderRecordDto;
 import com.petcare.o2o.module.payment.PaymentTransaction;
 import com.petcare.o2o.module.payment.PaymentTransactionRepository;
 import com.petcare.o2o.module.pet.CareReminder;
@@ -34,6 +40,8 @@ public class OrderLifecycleService {
     private final CareReminderRepository careReminderRepository;
     private final AppProperties appProperties;
     private final EmailService emailService;
+    private final NotificationService notificationService;
+    private final OrderMapperService orderMapperService;
 
     public OrderLifecycleService(
         OrderRepository orderRepository,
@@ -46,7 +54,9 @@ public class OrderLifecycleService {
         PetServiceRepository petServiceRepository,
         CareReminderRepository careReminderRepository,
         AppProperties appProperties,
-        EmailService emailService
+        EmailService emailService,
+        NotificationService notificationService,
+        OrderMapperService orderMapperService
     ) {
         this.orderRepository = orderRepository;
         this.orderItemRepository = orderItemRepository;
@@ -59,6 +69,8 @@ public class OrderLifecycleService {
         this.careReminderRepository = careReminderRepository;
         this.appProperties = appProperties;
         this.emailService = emailService;
+        this.notificationService = notificationService;
+        this.orderMapperService = orderMapperService;
     }
 
     @Transactional
@@ -112,8 +124,61 @@ public class OrderLifecycleService {
             }
         }
 
+        notificationService.createNotification(
+            order.getUserId(),
+            bookings.isEmpty() ? "ORDER" : "BOOKING",
+            "success",
+            "Thanh toán thành công đơn #" + order.getOrderCode(),
+            bookings.isEmpty()
+                ? "Đơn hàng của bạn đã được thanh toán qua VNPay và đang chuẩn bị giao."
+                : "Lịch hẹn Spa/Thú y và vé QR check-in cho đơn #" + order.getOrderCode() + " đã sẵn sàng.",
+            bookings.isEmpty() ? "/tai-khoan/don-hang" : "/tai-khoan/lich-hen",
+            order.getOrderCode(),
+            bookings.isEmpty() ? null : bookings.get(0).getId(),
+            "order_paid_" + order.getId()
+        );
+
         emailService.sendOrderConfirmedEmail(orderId);
         return true;
+    }
+
+    @Transactional
+    public OrderRecordDto cancelOrderByCustomer(UUID orderId, UserPrincipal principal) {
+        Order order = orderRepository.findById(orderId)
+            .orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy đơn hàng."));
+        if (!order.getUserId().equals(principal.getId())) {
+            throw new ForbiddenException("Bạn không có quyền hủy đơn hàng này.");
+        }
+        if (!"PENDING_PAYMENT".equals(order.getStatus()) && !"PROCESSING".equals(order.getStatus())) {
+            throw new ConflictException("Đơn hàng ở trạng thái " + order.getStatus() + " không thể tự hủy.");
+        }
+
+        List<Booking> bookings = bookingRepository.findByOrderId(orderId);
+        boolean lockedBooking = bookings.stream()
+            .anyMatch(bk -> "CHECKED_IN".equals(bk.getStatus())
+                || "IN_SERVICE".equals(bk.getStatus())
+                || "COMPLETED".equals(bk.getStatus()));
+        if (lockedBooking) {
+            throw new ConflictException("Lịch hẹn đã check-in hoặc đang thực hiện, không thể hủy.");
+        }
+
+        order.cancel("CUSTOMER_CANCELLED");
+        orderRepository.save(order);
+        releaseOrderResources(orderId, "CANCELLED", null, null);
+
+        notificationService.createNotification(
+            order.getUserId(),
+            "ORDER",
+            "warning",
+            "Đã hủy đơn #" + order.getOrderCode(),
+            "Đơn hàng đã được hủy theo yêu cầu và hoàn trả khung giờ / tồn kho.",
+            "/tai-khoan/don-hang",
+            order.getOrderCode(),
+            null,
+            "order_cancel_" + order.getId()
+        );
+
+        return orderMapperService.toOrderRecordDto(order);
     }
 
     @Transactional(propagation = Propagation.REQUIRES_NEW)
@@ -122,7 +187,21 @@ public class OrderLifecycleService {
         if (updated == 0) {
             return false;
         }
+        Order order = orderRepository.findById(orderId).orElse(null);
         releaseOrderResources(orderId, "EXPIRED", null, null);
+        if (order != null) {
+            notificationService.createNotification(
+                order.getUserId(),
+                "ORDER",
+                "warning",
+                "Đơn #" + order.getOrderCode() + " đã tự hủy do quá hạn 5 phút",
+                "Đơn chờ thanh toán VNPay quá 5 phút đã tự động hủy và nhả chỗ để khách hàng khác đặt lịch.",
+                "/tai-khoan/don-hang",
+                order.getOrderCode(),
+                null,
+                "order_expired_" + order.getId()
+            );
+        }
         return true;
     }
 
@@ -136,15 +215,22 @@ public class OrderLifecycleService {
         return true;
     }
 
+    @Transactional
+    public void releaseResourcesOnAdminCancel(UUID orderId) {
+        releaseOrderResources(orderId, "CANCELLED", null, null);
+    }
+
     private void releaseOrderResources(UUID orderId, String txnStatus, String vnpCode, String rawQuery) {
         Order order = orderRepository.findById(orderId).orElse(null);
         if (order == null) return;
 
         List<Booking> bookings = bookingRepository.findByOrderId(orderId);
         for (Booking bk : bookings) {
-            bk.setStatus("CANCELLED");
-            bookingRepository.save(bk);
-            slotRepository.releaseSlotAtomically(bk.getSlotId());
+            if (!"CANCELLED".equals(bk.getStatus())) {
+                bk.setStatus("CANCELLED");
+                bookingRepository.save(bk);
+                slotRepository.releaseSlotAtomically(bk.getSlotId());
+            }
         }
 
         List<OrderItem> items = orderItemRepository.findByOrderId(orderId);
@@ -158,7 +244,9 @@ public class OrderLifecycleService {
 
         paymentTransactionRepository.findTopByOrderIdOrderByCreatedAtDesc(orderId).ifPresent(txn -> {
             txn.setStatus(txnStatus);
-            txn.setVnpResponseCode(vnpCode);
+            if (vnpCode != null) {
+                txn.setVnpResponseCode(vnpCode);
+            }
             if (rawQuery != null) {
                 txn.setRawCallbackQuery(truncate(rawQuery, 2000));
             }

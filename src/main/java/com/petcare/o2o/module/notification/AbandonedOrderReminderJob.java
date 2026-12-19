@@ -44,6 +44,9 @@ public class AbandonedOrderReminderJob {
         );
 
         for (Order order : candidates) {
+            if (!"FAILED".equals(order.getStatus()) && !"EXPIRED_5M_UNPAID".equals(order.getCancelReason())) {
+                continue;
+            }
             int itemCount = orderItemRepository.findByOrderId(order.getId()).size()
                 + bookingRepository.findByOrderId(order.getId()).size();
             emailService.sendAbandonedOrderEmail(order, itemCount);

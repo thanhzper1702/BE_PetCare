@@ -38,6 +38,8 @@ public interface OrderRepository extends JpaRepository<Order, UUID> {
 
     boolean existsByUserIdAndStatusIn(UUID userId, List<String> statuses);
 
+    boolean existsByVoucherId(UUID voucherId);
+
     @Modifying(clearAutomatically = true, flushAutomatically = true)
     @Query("""
         UPDATE Order o

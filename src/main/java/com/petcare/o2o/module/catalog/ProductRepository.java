@@ -14,6 +14,10 @@ public interface ProductRepository extends JpaRepository<Product, UUID>, JpaSpec
 
     Optional<Product> findByCode(String code);
 
+    boolean existsBySkuIgnoreCase(String sku);
+
+    boolean existsBySlugIgnoreCase(String slug);
+
     @Modifying
     @Query("""
         UPDATE Product p

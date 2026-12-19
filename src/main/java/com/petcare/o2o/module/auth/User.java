@@ -37,6 +37,15 @@ public class User {
     @Column(name = "branch_id")
     private UUID branchId;
 
+    @Column(name = "default_address", length = 400)
+    private String defaultAddress;
+
+    @Column(name = "notify_vaccine_email", nullable = false)
+    private Boolean notifyVaccineEmail = true;
+
+    @Column(name = "notify_promo_email", nullable = false)
+    private Boolean notifyPromoEmail = true;
+
     @Column(name = "created_at", nullable = false)
     private LocalDateTime createdAt;
 
@@ -47,6 +56,12 @@ public class User {
         }
         if (createdAt == null) {
             createdAt = LocalDateTime.now();
+        }
+        if (notifyVaccineEmail == null) {
+            notifyVaccineEmail = true;
+        }
+        if (notifyPromoEmail == null) {
+            notifyPromoEmail = true;
         }
     }
 
@@ -124,5 +139,29 @@ public class User {
 
     public void setCreatedAt(LocalDateTime createdAt) {
         this.createdAt = createdAt;
+    }
+
+    public String getDefaultAddress() {
+        return defaultAddress;
+    }
+
+    public void setDefaultAddress(String defaultAddress) {
+        this.defaultAddress = defaultAddress;
+    }
+
+    public Boolean getNotifyVaccineEmail() {
+        return notifyVaccineEmail;
+    }
+
+    public void setNotifyVaccineEmail(Boolean notifyVaccineEmail) {
+        this.notifyVaccineEmail = notifyVaccineEmail;
+    }
+
+    public Boolean getNotifyPromoEmail() {
+        return notifyPromoEmail;
+    }
+
+    public void setNotifyPromoEmail(Boolean notifyPromoEmail) {
+        this.notifyPromoEmail = notifyPromoEmail;
     }
 }

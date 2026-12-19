@@ -3,6 +3,7 @@ package com.petcare.o2o.module.order;
 import com.petcare.o2o.common.exception.BadRequestException;
 import com.petcare.o2o.common.exception.ConflictException;
 import com.petcare.o2o.common.security.UserPrincipal;
+import com.petcare.o2o.common.util.HmacUtil;
 import com.petcare.o2o.common.util.IpUtils;
 import com.petcare.o2o.config.AppProperties;
 import com.petcare.o2o.module.auth.User;
@@ -20,6 +21,8 @@ import com.petcare.o2o.module.catalog.ComboPackage;
 import com.petcare.o2o.module.catalog.PetService;
 import com.petcare.o2o.module.catalog.Product;
 import com.petcare.o2o.module.catalog.ProductRepository;
+import com.petcare.o2o.module.notification.EmailService;
+import com.petcare.o2o.module.notification.NotificationService;
 import com.petcare.o2o.module.order.OrderDtos.BookingLineRequest;
 import com.petcare.o2o.module.order.OrderDtos.CheckoutRequest;
 import com.petcare.o2o.module.order.OrderDtos.CheckoutResponse;
@@ -29,6 +32,8 @@ import com.petcare.o2o.module.order.OrderDtos.VoucherValidationResult;
 import com.petcare.o2o.module.payment.PaymentTransaction;
 import com.petcare.o2o.module.payment.PaymentTransactionRepository;
 import com.petcare.o2o.module.payment.VnpayService;
+import com.petcare.o2o.module.pet.CareReminder;
+import com.petcare.o2o.module.pet.CareReminderRepository;
 import com.petcare.o2o.module.pet.Pet;
 import com.petcare.o2o.module.pet.PetProfileService;
 import jakarta.servlet.http.HttpServletRequest;
@@ -66,8 +71,11 @@ public class CheckoutService {
     private final BranchTimeSlotRepository slotRepository;
     private final ProductRepository productRepository;
     private final PetProfileService petProfileService;
+    private final CareReminderRepository careReminderRepository;
     private final QrTokenService qrTokenService;
     private final VnpayService vnpayService;
+    private final EmailService emailService;
+    private final NotificationService notificationService;
     private final AppProperties appProperties;
 
     public CheckoutService(
@@ -83,8 +91,11 @@ public class CheckoutService {
         BranchTimeSlotRepository slotRepository,
         ProductRepository productRepository,
         PetProfileService petProfileService,
+        CareReminderRepository careReminderRepository,
         QrTokenService qrTokenService,
         VnpayService vnpayService,
+        EmailService emailService,
+        NotificationService notificationService,
         AppProperties appProperties
     ) {
         this.userRepository = userRepository;
@@ -99,8 +110,11 @@ public class CheckoutService {
         this.slotRepository = slotRepository;
         this.productRepository = productRepository;
         this.petProfileService = petProfileService;
+        this.careReminderRepository = careReminderRepository;
         this.qrTokenService = qrTokenService;
         this.vnpayService = vnpayService;
+        this.emailService = emailService;
+        this.notificationService = notificationService;
         this.appProperties = appProperties;
     }
 
@@ -145,10 +159,21 @@ public class CheckoutService {
         if (!"PICKUP_AT_BRANCH".equals(req.deliveryMethod()) && !"HOME_DELIVERY".equals(req.deliveryMethod())) {
             throw new BadRequestException("Phương thức giao nhận không hợp lệ.");
         }
+        String paymentMethod = (req.paymentMethod() == null || req.paymentMethod().isBlank())
+            ? "VNPAY"
+            : req.paymentMethod().trim().toUpperCase(Locale.ROOT);
+        if (!"VNPAY".equals(paymentMethod) && !"PAY_AT_STORE".equals(paymentMethod)) {
+            throw new BadRequestException("Phương thức thanh toán không hợp lệ (chỉ hỗ trợ VNPAY hoặc PAY_AT_STORE).");
+        }
         if (hasProduct && "HOME_DELIVERY".equals(req.deliveryMethod())
             && (req.shippingAddress() == null || req.shippingAddress().isBlank())) {
             throw new BadRequestException("Vui lòng nhập địa chỉ giao hàng tận nơi.");
         }
+        UUID pickupBranchId = null;
+        if (req.pickupBranchId() != null && !req.pickupBranchId().isBlank()) {
+            pickupBranchId = branchService.resolveBranch(req.pickupBranchId()).getId();
+        }
+        boolean payAtStore = "PAY_AT_STORE".equals(paymentMethod);
 
         UUID orderId = UUID.randomUUID();
         String orderCode = generateOrderCode();
@@ -156,6 +181,7 @@ public class CheckoutService {
         // 1. Reserve Booking slots immediately & build Booking rows
         BigDecimal bookingSubtotal = BigDecimal.ZERO;
         List<Booking> bookingsToSave = new ArrayList<>();
+        List<PetService> bookingServices = new ArrayList<>();
 
         for (BookingLineRequest bReq : bookReqs) {
             Branch branch = branchService.resolveBranch(bReq.branchId());
@@ -203,10 +229,11 @@ public class CheckoutService {
             booking.setPetNameSnapshot(pet.getName());
             booking.setServicePriceSnapshot(srv.getPrice());
             booking.setNotes(bReq.petInfo().notes());
-            booking.setStatus("PENDING_PAYMENT");
+            booking.setStatus(payAtStore ? "CONFIRMED" : "PENDING_PAYMENT");
             booking.setQrToken(qrToken);
             booking.setQrSignature(sig);
             bookingsToSave.add(booking);
+            bookingServices.add(srv);
 
             bookingSubtotal = bookingSubtotal.add(srv.getPrice());
         }
@@ -305,7 +332,9 @@ public class CheckoutService {
         order.setOrderCode(orderCode);
         order.setOrderType(isCrossSellOrder ? "MIXED_CROSS_SELL" : (hasBooking ? "BOOKING_ONLY" : "PRODUCT_ONLY"));
         order.setDeliveryMethod(req.deliveryMethod());
-        order.setStatus("PENDING_PAYMENT");
+        order.setPaymentMethod(paymentMethod);
+        order.setPickupBranchId(pickupBranchId);
+        order.setStatus(payAtStore ? "PROCESSING" : "PENDING_PAYMENT");
         order.setCustomerName(req.customerName().trim());
         order.setCustomerEmail(req.customerEmail().trim());
         order.setCustomerPhone(req.customerPhone().trim());
@@ -330,6 +359,12 @@ public class CheckoutService {
         );
         order.setExpiresAt(expiresAt);
         order.setCreatedAt(now);
+        if (payAtStore) {
+            order.setInvoiceSignature(HmacUtil.hmacSha256Hex(
+                appProperties.security().invoiceHmacSecret(),
+                orderId + "|" + orderCode + "|" + order.getTotalAmount() + "|" + now
+            ));
+        }
 
         orderRepository.save(order);
         orderItemRepository.saveAll(itemsToSave);
@@ -341,8 +376,47 @@ public class CheckoutService {
         txn.setTxnRef(txnRef);
         txn.setAmount(order.getTotalAmount());
         txn.setStatus("PENDING");
-        txn.setChecksumVerified(false);
+        txn.setChecksumVerified(payAtStore);
         paymentTransactionRepository.save(txn);
+
+        if (payAtStore) {
+            for (int i = 0; i < bookingsToSave.size(); i++) {
+                Booking bk = bookingsToSave.get(i);
+                PetService srv = bookingServices.get(i);
+                if (srv.getReminderCycleDays() != null && !careReminderRepository.existsByBookingId(bk.getId())) {
+                    CareReminder reminder = new CareReminder();
+                    reminder.setUserId(principal.getId());
+                    reminder.setBookingId(bk.getId());
+                    reminder.setPetId(bk.getPetId());
+                    reminder.setRecommendedServiceId(srv.getId());
+                    reminder.setReminderType("VACCINATION".equals(srv.getCategory()) ? "Tiêm phòng định kỳ" : "Chăm sóc Spa định kỳ");
+                    reminder.setDueDate(bk.getBookingDate().plusDays(srv.getReminderCycleDays()));
+                    reminder.setStatus("PENDING");
+                    careReminderRepository.save(reminder);
+                }
+            }
+            notificationService.createNotification(
+                principal.getId(),
+                hasBooking ? "BOOKING" : "ORDER",
+                "info",
+                "Đã tiếp nhận đơn #" + orderCode + " (Thanh toán tại quầy / COD)",
+                hasBooking
+                    ? "Lịch hẹn và mã QR check-in đã được giữ chỗ thành công. Vui lòng thanh toán khi đến chi nhánh."
+                    : "Đơn hàng của bạn đang được xử lý và sẽ thu tiền khi giao hoặc nhận tại chi nhánh.",
+                hasBooking ? "/tai-khoan/lich-hen" : "/tai-khoan/don-hang",
+                orderCode,
+                bookingsToSave.isEmpty() ? null : bookingsToSave.get(0).getId(),
+                "order_cod_" + orderId
+            );
+            emailService.sendOrderConfirmedEmail(orderId);
+
+            String returnBase = (appProperties.vnpay() != null && appProperties.vnpay().returnUrl() != null && !appProperties.vnpay().returnUrl().isBlank())
+                ? appProperties.vnpay().returnUrl().split("\\?")[0].replaceAll("/+$", "")
+                : appProperties.feBaseUrl().replaceAll("/+$", "") + "/payment/vnpay-return";
+            String returnUrl = returnBase + "?vnp_ResponseCode=00&vnp_TxnRef="
+                + orderCode + "&orderId=" + orderId + "&method=PAY_AT_STORE";
+            return new CheckoutResponse(orderId.toString(), orderCode, order.getTotalAmount(), returnUrl, expiresAt);
+        }
 
         String payUrl = vnpayService.createPaymentUrl(
             txnRef,

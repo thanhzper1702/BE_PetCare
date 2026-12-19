@@ -1,0 +1,170 @@
+package com.petcare.o2o.module.admin;
+
+import com.petcare.o2o.module.admin.AdminDtos.AdminAnalyticsOverviewDto;
+import com.petcare.o2o.module.admin.AdminDtos.AdminOrderRecordDto;
+import com.petcare.o2o.module.admin.AdminDtos.PatchProductRequest;
+import com.petcare.o2o.module.admin.AdminDtos.PatchVoucherRequest;
+import com.petcare.o2o.module.admin.AdminDtos.ProductUpsertRequest;
+import com.petcare.o2o.module.admin.AdminDtos.ServiceUpsertRequest;
+import com.petcare.o2o.module.admin.AdminDtos.UpdateBookingStatusRequest;
+import com.petcare.o2o.module.admin.AdminDtos.UpdateOrderStatusRequest;
+import com.petcare.o2o.module.admin.AdminDtos.VoucherUpsertRequest;
+import com.petcare.o2o.module.catalog.CatalogDtos.PetServiceDto;
+import com.petcare.o2o.module.catalog.CatalogDtos.ProductDto;
+import com.petcare.o2o.module.order.OrderDtos.VoucherRuleDto;
+import io.swagger.v3.oas.annotations.security.SecurityRequirement;
+import io.swagger.v3.oas.annotations.tags.Tag;
+import java.util.List;
+import java.util.UUID;
+import org.springframework.http.HttpStatus;
+import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.web.bind.annotation.DeleteMapping;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PatchMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.ResponseStatus;
+import org.springframework.web.bind.annotation.RestController;
+
+@RestController
+@RequestMapping("/api/admin")
+@PreAuthorize("hasRole('ADMIN')")
+@Tag(name = "Admin Portal", description = "Admin BI analytics, orders/bookings control, catalog & voucher CRUD")
+@SecurityRequirement(name = "bearerAuth")
+public class AdminController {
+
+    private final AdminAnalyticsService adminAnalyticsService;
+    private final AdminManagementService adminManagementService;
+
+    public AdminController(
+        AdminAnalyticsService adminAnalyticsService,
+        AdminManagementService adminManagementService
+    ) {
+        this.adminAnalyticsService = adminAnalyticsService;
+        this.adminManagementService = adminManagementService;
+    }
+
+    @GetMapping("/analytics/overview")
+    public AdminAnalyticsOverviewDto analyticsOverview(
+        @RequestParam(defaultValue = "180d") String range,
+        @RequestParam(defaultValue = "ALL") String branchId,
+        @RequestParam(defaultValue = "ALL") String utmSource,
+        @RequestParam(required = false) String month
+    ) {
+        return adminAnalyticsService.getOverview(range, branchId, utmSource, month);
+    }
+
+    @GetMapping("/orders")
+    public List<AdminOrderRecordDto> listOrders(
+        @RequestParam(required = false) String search,
+        @RequestParam(required = false) String status,
+        @RequestParam(required = false) String paymentMethod,
+        @RequestParam(required = false) String branchId
+    ) {
+        return adminManagementService.listOrders(search, status, paymentMethod, branchId);
+    }
+
+    @PatchMapping("/orders/{orderId}/status")
+    public AdminOrderRecordDto updateOrderStatus(
+        @PathVariable UUID orderId,
+        @RequestBody UpdateOrderStatusRequest request
+    ) {
+        return adminManagementService.updateOrderStatus(orderId, request.status());
+    }
+
+    @PatchMapping("/bookings/{bookingId}/status")
+    public AdminOrderRecordDto updateBookingStatus(
+        @PathVariable UUID bookingId,
+        @RequestBody UpdateBookingStatusRequest request
+    ) {
+        return adminManagementService.updateBookingStatus(bookingId, request.status());
+    }
+
+    @PostMapping("/products")
+    @ResponseStatus(HttpStatus.CREATED)
+    public ProductDto createProduct(@RequestBody ProductUpsertRequest request) {
+        return adminManagementService.createProduct(request);
+    }
+
+    @PutMapping("/products/{id}")
+    public ProductDto updateProduct(
+        @PathVariable UUID id,
+        @RequestBody ProductUpsertRequest request
+    ) {
+        return adminManagementService.updateProduct(id, request);
+    }
+
+    @PatchMapping("/products/{id}")
+    public ProductDto patchProduct(
+        @PathVariable UUID id,
+        @RequestBody PatchProductRequest request
+    ) {
+        return adminManagementService.patchProduct(id, request);
+    }
+
+    @DeleteMapping("/products/{id}")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void deleteProduct(@PathVariable UUID id) {
+        adminManagementService.deleteProduct(id);
+    }
+
+    @PostMapping("/services")
+    @ResponseStatus(HttpStatus.CREATED)
+    public PetServiceDto createService(@RequestBody ServiceUpsertRequest request) {
+        return adminManagementService.createService(request);
+    }
+
+    @PutMapping("/services/{id}")
+    public PetServiceDto updateService(
+        @PathVariable UUID id,
+        @RequestBody ServiceUpsertRequest request
+    ) {
+        return adminManagementService.updateService(id, request);
+    }
+
+    @DeleteMapping("/services/{id}")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void deleteService(@PathVariable UUID id) {
+        adminManagementService.deleteService(id);
+    }
+
+    @GetMapping("/vouchers")
+    public List<VoucherRuleDto> listVouchers() {
+        return adminManagementService.listVouchers();
+    }
+
+    @PostMapping("/vouchers")
+    @ResponseStatus(HttpStatus.CREATED)
+    public VoucherRuleDto createVoucher(@RequestBody VoucherUpsertRequest request) {
+        return adminManagementService.createVoucher(request);
+    }
+
+    @PutMapping("/vouchers/{code}")
+    public VoucherRuleDto updateVoucher(
+        @PathVariable String code,
+        @RequestBody VoucherUpsertRequest request
+    ) {
+        return adminManagementService.updateVoucher(code, request);
+    }
+
+    @PatchMapping("/vouchers/{code}")
+    public VoucherRuleDto patchVoucher(
+        @PathVariable String code,
+        @RequestBody(required = false) PatchVoucherRequest request
+    ) {
+        Boolean nextActive = (request == null || Boolean.TRUE.equals(request.toggleActive()))
+            ? null
+            : request.active();
+        return adminManagementService.patchVoucher(code, nextActive);
+    }
+
+    @DeleteMapping("/vouchers/{code}")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void deleteVoucher(@PathVariable String code) {
+        adminManagementService.deleteVoucher(code);
+    }
+}

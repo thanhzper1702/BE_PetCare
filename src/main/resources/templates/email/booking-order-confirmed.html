@@ -19,12 +19,12 @@
           <tr>
             <td style="padding:24px 28px;">
               <p style="margin:0 0 16px;font-size:15px;line-height:1.6;">
-                Thanh toán qua <strong>VNPay</strong> của bạn đã hoàn tất với tổng số tiền <strong style="color:#1A73E8;">{{totalAmount}}</strong>.
+                Đơn hàng thanh toán qua <strong>{{paymentMethodLabel}}</strong> của bạn {{paymentVerb}} với tổng số tiền <strong style="color:#1A73E8;">{{totalAmount}}</strong>.
               </p>
               <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#F7F7F8;border:1px solid #E5E7EB;border-radius:12px;padding:16px;margin-bottom:20px;">
                 <tr>
                   <td>
-                    <p style="margin:0 0 6px;font-size:14px;font-weight:700;color:#111111;">Thông tin Lịch hẹn tại chi nhánh</p>
+                    <p style="margin:0 0 6px;font-size:14px;font-weight:700;color:#111111;">Thông tin Lịch hẹn &amp; Đơn hàng</p>
                     <p style="margin:0;font-size:14px;line-height:1.6;">
                       Dịch vụ: <strong>{{serviceName}}</strong><br />
                       Thú cưng: <strong>{{petName}}</strong><br />
@@ -34,10 +34,11 @@
                   </td>
                 </tr>
               </table>
-              <div style="text-align:center;padding:16px;border:1px dashed #D4D4D8;border-radius:12px;margin-bottom:20px;">
+              <div style="text-align:center;padding:16px;border:1px dashed #D4D4D8;border-radius:12px;margin-bottom:20px;{{qrBlockStyle}}">
                 <p style="margin:0 0 10px;font-size:14px;font-weight:700;color:#111111;">Mã QR Check-in nhanh tại cửa hàng</p>
                 <img src="{{qrCodeImageUrl}}" alt="QR Check-in {{orderCode}}" width="180" height="180" style="display:block;margin:0 auto 8px;" />
                 <p style="margin:0;font-size:12px;color:#52525B;">Mã đơn hàng: <strong>#{{orderCode}}</strong></p>
+                <p style="margin:6px 0 0;font-size:11px;font-family:monospace;color:#71717A;word-break:break-all;">{{qrToken}}</p>
               </div>
               <table role="presentation" cellspacing="0" cellpadding="0" style="margin:0 auto;">
                 <tr>

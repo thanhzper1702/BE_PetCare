@@ -10,6 +10,7 @@ import com.petcare.o2o.module.branch.Branch;
 import com.petcare.o2o.module.branch.BranchRepository;
 import com.petcare.o2o.module.catalog.PetService;
 import com.petcare.o2o.module.catalog.PetServiceRepository;
+import com.petcare.o2o.module.notification.NotificationService;
 import com.petcare.o2o.module.order.Order;
 import com.petcare.o2o.module.order.OrderRepository;
 import io.swagger.v3.oas.annotations.Operation;
@@ -21,6 +22,7 @@ import jakarta.validation.constraints.NotBlank;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
+import java.time.format.DateTimeFormatter;
 import java.util.UUID;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
@@ -36,12 +38,15 @@ import org.springframework.web.bind.annotation.RestController;
 @SecurityRequirement(name = "bearerAuth")
 public class BookingCheckinController {
 
+    private static final DateTimeFormatter CHECKIN_TIME_FMT = DateTimeFormatter.ofPattern("HH:mm dd/MM/yyyy");
+
     private final BookingRepository bookingRepository;
     private final OrderRepository orderRepository;
     private final BranchRepository branchRepository;
     private final PetServiceRepository petServiceRepository;
     private final QrTokenService qrTokenService;
     private final SecurityAuditService securityAuditService;
+    private final NotificationService notificationService;
 
     public BookingCheckinController(
         BookingRepository bookingRepository,
@@ -49,7 +54,8 @@ public class BookingCheckinController {
         BranchRepository branchRepository,
         PetServiceRepository petServiceRepository,
         QrTokenService qrTokenService,
-        SecurityAuditService securityAuditService
+        SecurityAuditService securityAuditService,
+        NotificationService notificationService
     ) {
         this.bookingRepository = bookingRepository;
         this.orderRepository = orderRepository;
@@ -57,6 +63,7 @@ public class BookingCheckinController {
         this.petServiceRepository = petServiceRepository;
         this.qrTokenService = qrTokenService;
         this.securityAuditService = securityAuditService;
+        this.notificationService = notificationService;
     }
 
     @PostMapping("/check-in")
@@ -94,16 +101,36 @@ public class BookingCheckinController {
         }
 
         if ("CHECKED_IN".equals(booking.getStatus())) {
-            throw new ConflictException("Lịch hẹn này đã được check-in trước đó lúc " + booking.getCheckedInAt());
+            String formattedTime = booking.getCheckedInAt() != null
+                ? booking.getCheckedInAt().format(CHECKIN_TIME_FMT)
+                : "";
+            throw new ConflictException("Lịch hẹn này đã được check-in trước đó lúc " + formattedTime);
         }
 
-        if (!"PAID".equals(order.getStatus()) || !"CONFIRMED".equals(booking.getStatus())) {
+        boolean orderReadyForCheckin = "PAID".equals(order.getStatus())
+            || ("PROCESSING".equals(order.getStatus()) && "PAY_AT_STORE".equals(order.getPaymentMethod()));
+        if (!orderReadyForCheckin || !"CONFIRMED".equals(booking.getStatus())) {
             throw new BadRequestException("Lịch hẹn chưa hoàn tất thanh toán hoặc đã bị hủy");
         }
 
         booking.checkIn(staff.getId());
         bookingRepository.save(booking);
 
+        String serviceName = petServiceRepository.findById(booking.getServiceId())
+            .map(PetService::getName)
+            .orElse("");
+
+        notificationService.createNotification(
+            order.getUserId(),
+            "BOOKING",
+            "success",
+            "Đã check-in lịch hẹn #" + order.getOrderCode(),
+            "Bé " + booking.getPetNameSnapshot() + " đã check-in thành công tại " + branch.getName() + ".",
+            "/tai-khoan/lich-hen",
+            order.getOrderCode(),
+            booking.getId(),
+            "checkin_" + booking.getId()
+        );
         securityAuditService.record(
             staff.getId(),
             "QR_CHECKIN",
@@ -114,11 +141,13 @@ public class BookingCheckinController {
             "Checked in booking " + booking.getId() + " for order " + order.getOrderCode()
         );
 
-        String serviceName = petServiceRepository.findById(booking.getServiceId())
-            .map(PetService::getName)
-            .orElse("");
+        String message = "Check-in thành công cho đơn " + order.getOrderCode()
+            + " (Bé " + booking.getPetNameSnapshot() + ", " + booking.getStartTime()
+            + " ngày " + booking.getBookingDate() + ").";
 
         return new CheckinResponse(
+            true,
+            message,
             booking.getId(),
             order.getOrderCode(),
             booking.getStatus(),
@@ -136,6 +165,8 @@ public class BookingCheckinController {
     public record CheckinRequest(@NotBlank(message = "Mã QR không được để trống") String qrToken) {}
 
     public record CheckinResponse(
+        boolean valid,
+        String message,
         UUID bookingId,
         String orderCode,
         String status,

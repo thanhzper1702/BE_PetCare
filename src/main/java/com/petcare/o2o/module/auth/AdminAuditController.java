@@ -2,6 +2,8 @@ package com.petcare.o2o.module.auth;
 
 import com.petcare.o2o.common.dto.PaginatedResponse;
 import com.petcare.o2o.module.auth.AuthDtos.SecurityAuditLogDto;
+import io.swagger.v3.oas.annotations.security.SecurityRequirement;
+import io.swagger.v3.oas.annotations.tags.Tag;
 import java.util.List;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
@@ -12,6 +14,8 @@ import org.springframework.web.bind.annotation.RestController;
 
 @RestController
 @RequestMapping("/api/admin")
+@Tag(name = "Admin Audit", description = "Security audit log inspection for administrators")
+@SecurityRequirement(name = "bearerAuth")
 public class AdminAuditController {
 
     private final SecurityAuditLogRepository auditLogRepository;

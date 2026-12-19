@@ -1,5 +1,6 @@
 package com.petcare.o2o.module.pet;
 
+import com.fasterxml.jackson.annotation.JsonAlias;
 import jakarta.validation.constraints.DecimalMin;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
@@ -15,7 +16,9 @@ public final class PetDtos {
         @NotBlank(message = "Tên thú cưng không được để trống")
         String name,
         @NotBlank(message = "Loài thú cưng (DOG/CAT) không được để trống")
-        String species,
+        @JsonAlias("species")
+        String petType,
+        String breed,
         @NotNull(message = "Cân nặng không được để trống")
         @DecimalMin(value = "0.2", message = "Cân nặng tối thiểu 0.2kg")
         BigDecimal weightKg,
@@ -26,7 +29,8 @@ public final class PetDtos {
     public record PetDto(
         String id,
         String name,
-        String species,
+        String petType,
+        String breed,
         BigDecimal weightKg,
         LocalDate lastVaccineDate,
         String notes,
@@ -37,6 +41,7 @@ public final class PetDtos {
                 p.getId().toString(),
                 p.getName(),
                 p.getSpecies(),
+                p.getBreed(),
                 p.getWeightKg(),
                 p.getLastVaccineDate(),
                 p.getNotes(),

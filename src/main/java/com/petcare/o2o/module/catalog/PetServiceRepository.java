@@ -15,4 +15,6 @@ public interface PetServiceRepository extends JpaRepository<PetService, UUID> {
     Optional<PetService> findBySlug(String slug);
 
     Optional<PetService> findByCode(String code);
+
+    boolean existsBySlugIgnoreCase(String slug);
 }

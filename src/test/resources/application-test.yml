@@ -14,6 +14,8 @@ spring:
     username: ""
 
 app:
+  public-base-url: http://localhost:8080
+  fe-base-url: https://petcare-o2o.vercel.app
   jwt:
     secret: test-jwt-secret-key-at-least-64-bytes-long-for-hs256-signing-2026
     expiration-ms: 86400000

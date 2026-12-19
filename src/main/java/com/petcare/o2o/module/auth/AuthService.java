@@ -8,8 +8,11 @@ import com.petcare.o2o.common.security.JwtTokenProvider;
 import com.petcare.o2o.common.security.UserPrincipal;
 import com.petcare.o2o.common.util.IpUtils;
 import com.petcare.o2o.module.auth.AuthDtos.AuthResponse;
+import com.petcare.o2o.module.auth.AuthDtos.ChangePasswordRequest;
+import com.petcare.o2o.module.auth.AuthDtos.ChangePasswordResponse;
 import com.petcare.o2o.module.auth.AuthDtos.LoginRequest;
 import com.petcare.o2o.module.auth.AuthDtos.RegisterRequest;
+import com.petcare.o2o.module.auth.AuthDtos.UpdateProfileRequest;
 import com.petcare.o2o.module.auth.AuthDtos.UserProfileDto;
 import jakarta.servlet.http.HttpServletRequest;
 import java.security.SecureRandom;
@@ -107,6 +110,70 @@ public class AuthService {
         User user = userRepository.findById(principal.getId())
             .orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy tài khoản."));
         return UserProfileDto.from(user);
+    }
+
+    @Transactional
+    public UserProfileDto updateMe(UserPrincipal principal, UpdateProfileRequest req) {
+        User user = userRepository.findById(principal.getId())
+            .orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy tài khoản."));
+        user.setFullName(req.fullName().trim());
+        user.setPhone(req.phone().trim());
+        user.setDefaultAddress(
+            req.defaultAddress() != null && !req.defaultAddress().isBlank()
+                ? req.defaultAddress().trim()
+                : null
+        );
+        if (req.notifyVaccineEmail() != null) {
+            user.setNotifyVaccineEmail(req.notifyVaccineEmail());
+        }
+        if (req.notifyPromoEmail() != null) {
+            user.setNotifyPromoEmail(req.notifyPromoEmail());
+        }
+        return UserProfileDto.from(userRepository.save(user));
+    }
+
+    @Transactional(noRollbackFor = BadRequestException.class)
+    public ChangePasswordResponse changePassword(
+        UserPrincipal principal,
+        ChangePasswordRequest req,
+        HttpServletRequest httpReq
+    ) {
+        User user = userRepository.findById(principal.getId())
+            .orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy tài khoản."));
+
+        String ip = IpUtils.extractClientIp(httpReq);
+        String ua = IpUtils.extractUserAgent(httpReq);
+
+        if (!user.verifyPassword(req.currentPassword(), passwordEncoder)) {
+            securityAuditService.record(
+                user.getId(),
+                "PASSWORD_CHANGE",
+                ip,
+                ua,
+                "FAILED",
+                false,
+                "Nhập sai mật khẩu hiện tại khi đổi mật khẩu"
+            );
+            throw new BadRequestException("Mật khẩu hiện tại không chính xác.");
+        }
+
+        if (passwordEncoder.matches(req.newPassword(), user.getPasswordHash())) {
+            throw new BadRequestException("Mật khẩu mới phải khác mật khẩu hiện tại.");
+        }
+
+        user.setPasswordHash(passwordEncoder.encode(req.newPassword()));
+        userRepository.save(user);
+
+        securityAuditService.recordInCurrentTx(
+            user.getId(),
+            "PASSWORD_CHANGE",
+            ip,
+            ua,
+            "SUCCESS",
+            false,
+            "Đổi mật khẩu tài khoản thành công"
+        );
+        return new ChangePasswordResponse(true, "Đã cập nhật mật khẩu mới thành công!");
     }
 
     private UserPrincipal toPrincipal(User user) {

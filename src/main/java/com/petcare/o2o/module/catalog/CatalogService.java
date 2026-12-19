@@ -60,7 +60,7 @@ public class CatalogService {
         int pageSize
     ) {
         int safePage = Math.max(1, page);
-        int safeSize = Math.min(48, Math.max(1, pageSize));
+        int safeSize = Math.min(200, Math.max(1, pageSize));
 
         Specification<Product> spec = (root, query, cb) -> {
             List<Predicate> predicates = new ArrayList<>();

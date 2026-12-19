@@ -10,6 +10,7 @@ import org.springframework.validation.FieldError;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.servlet.resource.NoResourceFoundException;
 
 @RestControllerAdvice
 public class GlobalExceptionHandler {
@@ -37,6 +38,17 @@ public class GlobalExceptionHandler {
             .body(new ApiErrorResponse(
                 HttpStatus.CONFLICT.value(),
                 "Dữ liệu vừa được cập nhật bởi giao dịch khác, vui lòng thử lại.",
+                Instant.now(),
+                null
+            ));
+    }
+
+    @ExceptionHandler(NoResourceFoundException.class)
+    public ResponseEntity<ApiErrorResponse> handleNoResourceFound(NoResourceFoundException ex) {
+        return ResponseEntity.status(HttpStatus.NOT_FOUND)
+            .body(new ApiErrorResponse(
+                HttpStatus.NOT_FOUND.value(),
+                "Không tìm thấy tài nguyên yêu cầu.",
                 Instant.now(),
                 null
             ));

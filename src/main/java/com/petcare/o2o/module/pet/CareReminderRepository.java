@@ -9,4 +9,6 @@ public interface CareReminderRepository extends JpaRepository<CareReminder, UUID
     List<CareReminder> findByStatusAndDueDateLessThanEqual(String status, LocalDate targetDate);
 
     boolean existsByBookingId(UUID bookingId);
+
+    boolean existsByRecommendedServiceId(UUID serviceId);
 }
