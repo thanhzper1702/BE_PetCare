@@ -11,7 +11,8 @@ public record AppProperties(
     String publicBaseUrl,
     String feBaseUrl,
     Booking booking,
-    Vnpay vnpay
+    Vnpay vnpay,
+    Mail mail
 ) {
     public record Jwt(String secret, long expirationMs) {}
 
@@ -22,4 +23,6 @@ public record AppProperties(
     public record Booking(int holdMinutes, long expirationCheckMs) {}
 
     public record Vnpay(String tmnCode, String hashSecret, String payUrl, String returnUrl) {}
+
+    public record Mail(String brevoApiKey, String brevoApiUrl, String senderEmail, String senderName) {}
 }

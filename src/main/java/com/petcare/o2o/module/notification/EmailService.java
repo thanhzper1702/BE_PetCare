@@ -1,5 +1,6 @@
 package com.petcare.o2o.module.notification;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.petcare.o2o.common.util.HtmlTemplateRenderer;
 import com.petcare.o2o.config.AppProperties;
 import com.petcare.o2o.module.booking.Booking;
@@ -15,9 +16,18 @@ import com.petcare.o2o.module.order.OrderMapperService;
 import com.petcare.o2o.module.order.OrderRepository;
 import jakarta.mail.internet.MimeMessage;
 import java.math.BigDecimal;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
 import java.text.NumberFormat;
+import java.time.Duration;
 import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
+import java.util.Base64;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -42,6 +52,8 @@ public class EmailService {
     private static final DateTimeFormatter DATE_VN = DateTimeFormatter.ofPattern("dd/MM/yyyy");
     private static final DateTimeFormatter TIME_HM = DateTimeFormatter.ofPattern("HH:mm");
     private static final String QR_CONTENT_ID = "qrCheckin";
+    private static final String DEFAULT_BREVO_API_URL = "https://api.brevo.com/v3/smtp/email";
+    private static final String DEFAULT_SENDER_NAME = "PetCare O2O";
 
     private final OrderRepository orderRepository;
     private final BookingRepository bookingRepository;
@@ -53,7 +65,9 @@ public class EmailService {
     private final HtmlTemplateRenderer renderer;
     private final AppProperties appProperties;
     private final ObjectProvider<JavaMailSender> mailSenderProvider;
+    private final ObjectMapper objectMapper;
     private final String mailUsername;
+    private final HttpClient httpClient;
 
     public EmailService(
         OrderRepository orderRepository,
@@ -66,6 +80,7 @@ public class EmailService {
         HtmlTemplateRenderer renderer,
         AppProperties appProperties,
         ObjectProvider<JavaMailSender> mailSenderProvider,
+        ObjectMapper objectMapper,
         @Value("${spring.mail.username:}") String mailUsername
     ) {
         this.orderRepository = orderRepository;
@@ -78,7 +93,11 @@ public class EmailService {
         this.renderer = renderer;
         this.appProperties = appProperties;
         this.mailSenderProvider = mailSenderProvider;
+        this.objectMapper = objectMapper;
         this.mailUsername = mailUsername;
+        this.httpClient = HttpClient.newBuilder()
+            .connectTimeout(Duration.ofSeconds(10))
+            .build();
     }
 
     public record OrderConfirmedEmailPayload(
@@ -120,7 +139,16 @@ public class EmailService {
             bookingTime = firstBooking.getStartTime().format(TIME_HM) + " - " + firstBooking.getEndTime().format(TIME_HM);
             bookingDate = firstBooking.getBookingDate().format(DATE_VN);
             qrPngBytes = qrTokenService.generateQrPng(firstBooking.getQrToken(), 220);
-            qrCodeImageUrl = "cid:" + QR_CONTENT_ID;
+            if (isBrevoEnabled()) {
+                if (isPublicBaseUrl()) {
+                    String qrSig = qrTokenService.signQrImageQuery(firstBooking.getId());
+                    qrCodeImageUrl = baseUrl() + "/api/qr/" + firstBooking.getId() + ".png?sig=" + qrSig;
+                } else {
+                    qrCodeImageUrl = "cid:qr-checkin-" + order.getOrderCode() + ".png";
+                }
+            } else {
+                qrCodeImageUrl = "cid:" + QR_CONTENT_ID;
+            }
             qrToken = firstBooking.getQrToken();
             qrBlockStyle = "";
         }
@@ -187,6 +215,7 @@ public class EmailService {
             payload.toEmail(),
             payload.subject(),
             payload.htmlBody(),
+            "qr-checkin-" + payload.orderCode() + ".png",
             payload.inlineQrPng(),
             "petcare-invoice-" + payload.orderCode() + ".pdf",
             payload.invoicePdfBytes()
@@ -237,20 +266,52 @@ public class EmailService {
     }
 
     private void sendHtml(String to, String subject, String htmlBody) {
-        sendHtmlWithAttachments(to, subject, htmlBody, null, null, null);
+        sendHtmlWithAttachments(to, subject, htmlBody, null, null, null, null);
     }
 
     private void sendHtmlWithAttachments(
         String to,
         String subject,
         String htmlBody,
+        String qrFilename,
         byte[] inlineQrPng,
         String pdfFilename,
         byte[] pdfBytes
     ) {
+        if (to == null || to.isBlank()) {
+            log.warn("[Email] Bỏ qua gửi email '{}' vì thiếu địa chỉ người nhận", subject);
+            return;
+        }
+
+        String brevoApiKey = resolveBrevoApiKey();
+        if (!brevoApiKey.isBlank()) {
+            String senderEmail = resolveSenderEmail();
+            if (senderEmail.isBlank()) {
+                log.warn(
+                    "[Brevo] BREVO_API_KEY đã cấu hình nhưng thiếu MAIL_SENDER_EMAIL (hoặc MAIL_USERNAME). Bỏ qua gửi '{}' tới {}",
+                    subject,
+                    to
+                );
+                return;
+            }
+            sendViaBrevoApi(
+                brevoApiKey,
+                senderEmail,
+                resolveSenderName(),
+                to,
+                subject,
+                htmlBody,
+                qrFilename,
+                inlineQrPng,
+                pdfFilename,
+                pdfBytes
+            );
+            return;
+        }
+
         JavaMailSender sender = mailSenderProvider.getIfAvailable();
         if (sender == null || mailUsername == null || mailUsername.isBlank()) {
-            log.info("[Email Dry-Run] To={}, Subject='{}' (MAIL_USERNAME chưa cấu hình)", to, subject);
+            log.info("[Email Dry-Run] To={}, Subject='{}' (BREVO_API_KEY và MAIL_USERNAME chưa cấu hình)", to, subject);
             return;
         }
         try {
@@ -271,10 +332,120 @@ public class EmailService {
                 helper.addAttachment(pdfFilename, new ByteArrayResource(pdfBytes), "application/pdf");
             }
             sender.send(msg);
-            log.info("Đã gửi email '{}' tới {}", subject, to);
+            log.info("[SMTP] Đã gửi email '{}' tới {}", subject, to);
         } catch (Exception ex) {
-            log.warn("Không thể gửi email tới {}: {}", to, ex.getMessage());
+            log.warn("[SMTP] Không thể gửi email tới {}: {}", to, ex.getMessage());
         }
+    }
+
+    private void sendViaBrevoApi(
+        String apiKey,
+        String senderEmail,
+        String senderName,
+        String to,
+        String subject,
+        String htmlBody,
+        String qrFilename,
+        byte[] inlineQrPng,
+        String pdfFilename,
+        byte[] pdfBytes
+    ) {
+        try {
+            Map<String, Object> body = new LinkedHashMap<>();
+            body.put("sender", Map.of("name", senderName, "email", senderEmail));
+            body.put("to", List.of(Map.of("email", to.trim())));
+            body.put("subject", subject);
+            body.put("htmlContent", htmlBody);
+
+            List<Map<String, String>> attachments = new ArrayList<>();
+            if (inlineQrPng != null && inlineQrPng.length > 0 && qrFilename != null && !qrFilename.isBlank()) {
+                attachments.add(Map.of(
+                    "name", qrFilename,
+                    "content", Base64.getEncoder().encodeToString(inlineQrPng)
+                ));
+            }
+            if (pdfBytes != null && pdfBytes.length > 0 && pdfFilename != null && !pdfFilename.isBlank()) {
+                attachments.add(Map.of(
+                    "name", pdfFilename,
+                    "content", Base64.getEncoder().encodeToString(pdfBytes)
+                ));
+            }
+            if (!attachments.isEmpty()) {
+                body.put("attachment", attachments);
+            }
+
+            String jsonPayload = objectMapper.writeValueAsString(body);
+            HttpRequest request = HttpRequest.newBuilder()
+                .uri(URI.create(resolveBrevoApiUrl()))
+                .timeout(Duration.ofSeconds(20))
+                .header("api-key", apiKey)
+                .header("Content-Type", "application/json")
+                .header("Accept", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(jsonPayload, StandardCharsets.UTF_8))
+                .build();
+
+            HttpResponse<String> response = httpClient.send(
+                request,
+                HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8)
+            );
+            int status = response.statusCode();
+            if (status >= 200 && status < 300) {
+                log.info("[Brevo] Đã gửi email '{}' tới {} (HTTP {}, body={})", subject, to, status, response.body());
+            } else {
+                log.warn("[Brevo] Gửi email '{}' tới {} thất bại (HTTP {}): {}", subject, to, status, response.body());
+            }
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+            log.warn("[Brevo] Bị ngắt khi gửi email '{}' tới {}: {}", subject, to, ex.getMessage());
+        } catch (Exception ex) {
+            log.warn("[Brevo] Lỗi kết nối khi gửi email '{}' tới {}: {}", subject, to, ex.getMessage());
+        }
+    }
+
+    private String resolveBrevoApiKey() {
+        if (appProperties.mail() == null || appProperties.mail().brevoApiKey() == null) {
+            return "";
+        }
+        return appProperties.mail().brevoApiKey().trim();
+    }
+
+    private String resolveBrevoApiUrl() {
+        if (appProperties.mail() != null
+            && appProperties.mail().brevoApiUrl() != null
+            && !appProperties.mail().brevoApiUrl().isBlank()) {
+            return appProperties.mail().brevoApiUrl().trim();
+        }
+        return DEFAULT_BREVO_API_URL;
+    }
+
+    private String resolveSenderEmail() {
+        if (appProperties.mail() != null
+            && appProperties.mail().senderEmail() != null
+            && !appProperties.mail().senderEmail().isBlank()) {
+            return appProperties.mail().senderEmail().trim();
+        }
+        return mailUsername != null ? mailUsername.trim() : "";
+    }
+
+    private String resolveSenderName() {
+        if (appProperties.mail() != null
+            && appProperties.mail().senderName() != null
+            && !appProperties.mail().senderName().isBlank()) {
+            return appProperties.mail().senderName().trim();
+        }
+        return DEFAULT_SENDER_NAME;
+    }
+
+    private boolean isBrevoEnabled() {
+        return !resolveBrevoApiKey().isBlank() && !resolveSenderEmail().isBlank();
+    }
+
+    private boolean isPublicBaseUrl() {
+        String url = baseUrl().toLowerCase(Locale.ROOT);
+        return (url.startsWith("https://") || url.startsWith("http://"))
+            && !url.contains("://localhost")
+            && !url.contains("://127.0.0.1")
+            && !url.contains("://0.0.0.0");
     }
 
     private String formatVnd(BigDecimal amount) {
