@@ -8,4 +8,8 @@ public interface ReviewRepository extends JpaRepository<Review, UUID> {
     List<Review> findByProductIdOrderByCreatedAtDesc(UUID productId);
 
     List<Review> findByServiceIdOrderByCreatedAtDesc(UUID serviceId);
+
+    boolean existsByProductId(UUID productId);
+
+    boolean existsByServiceId(UUID serviceId);
 }

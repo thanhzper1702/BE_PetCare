@@ -48,10 +48,11 @@ public class TrackingService {
         int deduplicated = 0;
         int suspiciousCount = 0;
 
+        LocalDateTime serverNow = LocalDateTime.now(VN_ZONE);
         long existingRecentClicks = trackingEventRepository.countByEventNameAndIpAddressAndOccurredAtAfter(
             "affiliate_click",
             ipAddress,
-            LocalDateTime.now().minusSeconds(60)
+            serverNow.minusSeconds(60)
         );
         int inBatchClicks = 0;
         Set<String> seenEventIdsInBatch = new HashSet<>();
@@ -64,7 +65,9 @@ public class TrackingService {
                 continue;
             }
 
-            if ("purchase".equalsIgnoreCase(input.eventName()) && input.orderId() != null && !input.orderId().isBlank()) {
+            String normalizedEventName = truncate(input.eventName().trim().toLowerCase(Locale.ROOT), 60);
+
+            if ("purchase".equals(normalizedEventName) && input.orderId() != null && !input.orderId().isBlank()) {
                 String ordId = input.orderId().trim();
                 if (!seenPurchaseOrderIdsInBatch.add(ordId)
                     || trackingEventRepository.existsByEventNameAndOrderId("purchase", ordId)) {
@@ -74,7 +77,7 @@ public class TrackingService {
             }
 
             boolean suspicious = false;
-            if ("affiliate_click".equalsIgnoreCase(input.eventName())) {
+            if ("affiliate_click".equals(normalizedEventName)) {
                 inBatchClicks++;
                 long totalClicksInWindow = existingRecentClicks + inBatchClicks;
                 if (totalClicksInWindow >= AFFILIATE_BURST_THRESHOLD || isBotOrMissingUa(userAgent)) {
@@ -82,14 +85,23 @@ public class TrackingService {
                 }
             }
 
-            UUID resolvedUserId = authenticatedUserId != null
-                ? authenticatedUserId
-                : parseUuidOrNull(input.userId());
+            // Never trust client-supplied userId on anonymous requests (prevents spoofing & FK 500s)
+            UUID resolvedUserId = authenticatedUserId;
+
+            String normalizedRef = blankToNull(input.refCode());
+            if (normalizedRef != null) {
+                normalizedRef = truncate(normalizedRef.toUpperCase(Locale.ROOT), 40);
+            }
+
+            // Always timestamp affiliate_click on server clock so backdated payloads cannot evade 60s burst check
+            LocalDateTime occurredAt = "affiliate_click".equals(normalizedEventName)
+                ? serverNow
+                : parseOccurredAt(input.occurredAt(), serverNow);
 
             TrackingEvent entity = new TrackingEvent();
             entity.setEventId(eventId);
-            entity.setEventName(truncate(input.eventName().trim(), 60));
-            entity.setOccurredAt(parseOccurredAt(input.occurredAt()));
+            entity.setEventName(normalizedEventName);
+            entity.setOccurredAt(occurredAt);
             entity.setSessionId(truncate(input.sessionId().trim(), 100));
             entity.setUserId(resolvedUserId);
             entity.setPagePath(truncate(blankToDefault(input.pagePath(), "/"), 300));
@@ -97,10 +109,10 @@ public class TrackingService {
             entity.setEntityId(truncate(blankToNull(input.entityId()), 100));
             entity.setOrderId(truncate(blankToNull(input.orderId()), 100));
             entity.setValue(input.value());
-            entity.setUtmSource(truncate(blankToDefault(input.utmSource(), "direct"), 60));
+            entity.setUtmSource(truncate(blankToDefault(input.utmSource(), "direct").toLowerCase(Locale.ROOT), 60));
             entity.setUtmMedium(truncate(blankToNull(input.utmMedium()), 60));
             entity.setUtmCampaign(truncate(blankToNull(input.utmCampaign()), 120));
-            entity.setRefCode(truncate(blankToNull(input.refCode()), 40));
+            entity.setRefCode(normalizedRef);
             entity.setDeviceType(truncate(blankToDefault(input.deviceType(), inferDevice(userAgent)), 20));
             entity.setMetadataJson(serializeMetadata(input.metadata()));
             entity.setIpAddress(truncate(blankToDefault(ipAddress, "0.0.0.0"), 64));
@@ -149,9 +161,9 @@ public class TrackingService {
         return "desktop";
     }
 
-    private LocalDateTime parseOccurredAt(String raw) {
+    private LocalDateTime parseOccurredAt(String raw, LocalDateTime fallback) {
         if (raw == null || raw.isBlank()) {
-            return LocalDateTime.now();
+            return fallback;
         }
         try {
             return OffsetDateTime.parse(raw.trim()).atZoneSameInstant(VN_ZONE).toLocalDateTime();
@@ -162,7 +174,7 @@ public class TrackingService {
                 try {
                     return LocalDateTime.parse(raw.trim());
                 } catch (Exception ignored3) {
-                    return LocalDateTime.now();
+                    return fallback;
                 }
             }
         }
@@ -175,15 +187,6 @@ public class TrackingService {
         try {
             return truncate(objectMapper.writeValueAsString(metadata), 2000);
         } catch (JsonProcessingException ex) {
-            return null;
-        }
-    }
-
-    private UUID parseUuidOrNull(String raw) {
-        if (raw == null || raw.isBlank()) return null;
-        try {
-            return UUID.fromString(raw.trim());
-        } catch (IllegalArgumentException ex) {
             return null;
         }
     }

@@ -65,7 +65,12 @@ public class CareReminderJob {
             User user = userRepository.findById(reminder.getUserId()).orElse(null);
             Pet pet = petRepository.findById(reminder.getPetId()).orElse(null);
             Booking booking = bookingRepository.findById(reminder.getBookingId()).orElse(null);
-            Branch branch = booking != null ? branchRepository.findById(booking.getBranchId()).orElse(null) : null;
+            if (booking == null || "CANCELLED".equals(booking.getStatus())) {
+                reminder.setStatus("CANCELLED");
+                careReminderRepository.save(reminder);
+                continue;
+            }
+            Branch branch = branchRepository.findById(booking.getBranchId()).orElse(null);
             PetService service = petServiceRepository.findById(reminder.getRecommendedServiceId()).orElse(null);
 
             if (user == null || pet == null || branch == null || service == null) {

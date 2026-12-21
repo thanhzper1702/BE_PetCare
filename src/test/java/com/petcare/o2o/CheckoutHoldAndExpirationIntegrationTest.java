@@ -377,7 +377,36 @@ class CheckoutHoldAndExpirationIntegrationTest {
         String pdfHeader = new String(pdfRes.getResponse().getContentAsByteArray(), 0, 5, StandardCharsets.US_ASCII);
         assertThat(pdfHeader).isEqualTo("%PDF-");
 
-        // Staff QR check-in -> succeeds, repeat check-in -> 409
+        // Future booking date cannot be checked in early -> 400
+        mockMvc.perform(post("/api/bookings/check-in")
+                .header("Authorization", "Bearer " + staffToken)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                    {"qrToken": "%s"}
+                    """.formatted(booking.getQrToken())))
+            .andExpect(status().isBadRequest());
+
+        // Simulate appointment day arriving (today) with valid re-signed QR token -> succeeds, repeat -> 409
+        LocalDate today = LocalDate.now();
+        String todaySig = qrTokenService.computeBookingSignature(
+            booking.getId(),
+            paidOrderCode,
+            "br_q1",
+            today,
+            booking.getStartTime()
+        );
+        String todayToken = qrTokenService.buildQrToken(
+            paidOrderCode,
+            "br_q1",
+            today,
+            booking.getStartTime(),
+            todaySig
+        );
+        booking.setBookingDate(today);
+        booking.setQrSignature(todaySig);
+        booking.setQrToken(todayToken);
+        bookingRepository.saveAndFlush(booking);
+
         mockMvc.perform(post("/api/bookings/check-in")
                 .header("Authorization", "Bearer " + staffToken)
                 .contentType(MediaType.APPLICATION_JSON)

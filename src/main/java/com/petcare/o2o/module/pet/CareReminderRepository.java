@@ -11,4 +11,6 @@ public interface CareReminderRepository extends JpaRepository<CareReminder, UUID
     boolean existsByBookingId(UUID bookingId);
 
     boolean existsByRecommendedServiceId(UUID serviceId);
+
+    void deleteByBookingId(UUID bookingId);
 }

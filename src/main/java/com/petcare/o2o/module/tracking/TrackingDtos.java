@@ -4,6 +4,7 @@ import com.fasterxml.jackson.annotation.JsonAlias;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotEmpty;
+import jakarta.validation.constraints.Size;
 import java.math.BigDecimal;
 import java.util.List;
 import java.util.Map;
@@ -14,6 +15,7 @@ public final class TrackingDtos {
 
     public record TrackingBatchRequest(
         @NotEmpty(message = "Danh sách sự kiện không được để trống")
+        @Size(max = 50, message = "Tối đa 50 sự kiện mỗi batch")
         @Valid List<TrackingEventInput> events
     ) {}
 

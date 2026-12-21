@@ -6,6 +6,7 @@ import com.petcare.o2o.common.exception.ResourceNotFoundException;
 import com.petcare.o2o.common.util.HmacUtil;
 import com.petcare.o2o.config.AppProperties;
 import com.petcare.o2o.module.admin.AdminDtos.AdminOrderRecordDto;
+import com.petcare.o2o.module.admin.AdminDtos.AdminTrackingEventDto;
 import com.petcare.o2o.module.admin.AdminDtos.PatchProductRequest;
 import com.petcare.o2o.module.admin.AdminDtos.ProductUpsertRequest;
 import com.petcare.o2o.module.admin.AdminDtos.ServiceUpsertRequest;
@@ -23,6 +24,7 @@ import com.petcare.o2o.module.catalog.PetServiceRepository;
 import com.petcare.o2o.module.catalog.Product;
 import com.petcare.o2o.module.catalog.ProductRepository;
 import com.petcare.o2o.module.notification.NotificationService;
+import com.petcare.o2o.module.notification.OrderConfirmedEvent;
 import com.petcare.o2o.module.order.Order;
 import com.petcare.o2o.module.order.OrderDtos.OrderRecordDto;
 import com.petcare.o2o.module.order.OrderDtos.VoucherRuleDto;
@@ -33,12 +35,17 @@ import com.petcare.o2o.module.order.OrderRepository;
 import com.petcare.o2o.module.order.Voucher;
 import com.petcare.o2o.module.order.VoucherRepository;
 import com.petcare.o2o.module.payment.PaymentTransactionRepository;
+import com.petcare.o2o.module.pet.CareReminder;
 import com.petcare.o2o.module.pet.CareReminderRepository;
+import com.petcare.o2o.module.review.ReviewRepository;
+import com.petcare.o2o.module.tracking.TrackingEvent;
+import com.petcare.o2o.module.tracking.TrackingEventRepository;
 import java.math.BigDecimal;
 import java.text.Normalizer;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
+import java.time.ZoneId;
 import java.time.format.DateTimeParseException;
 import java.util.Comparator;
 import java.util.LinkedHashSet;
@@ -48,6 +55,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Collectors;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -91,7 +99,10 @@ public class AdminManagementService {
     private final CareReminderRepository careReminderRepository;
     private final VoucherRepository voucherRepository;
     private final PaymentTransactionRepository paymentTransactionRepository;
+    private final TrackingEventRepository trackingEventRepository;
+    private final ReviewRepository reviewRepository;
     private final NotificationService notificationService;
+    private final ApplicationEventPublisher eventPublisher;
     private final AppProperties appProperties;
 
     public AdminManagementService(
@@ -108,7 +119,10 @@ public class AdminManagementService {
         CareReminderRepository careReminderRepository,
         VoucherRepository voucherRepository,
         PaymentTransactionRepository paymentTransactionRepository,
+        TrackingEventRepository trackingEventRepository,
+        ReviewRepository reviewRepository,
         NotificationService notificationService,
+        ApplicationEventPublisher eventPublisher,
         AppProperties appProperties
     ) {
         this.orderRepository = orderRepository;
@@ -124,7 +138,10 @@ public class AdminManagementService {
         this.careReminderRepository = careReminderRepository;
         this.voucherRepository = voucherRepository;
         this.paymentTransactionRepository = paymentTransactionRepository;
+        this.trackingEventRepository = trackingEventRepository;
+        this.reviewRepository = reviewRepository;
         this.notificationService = notificationService;
+        this.eventPublisher = eventPublisher;
         this.appProperties = appProperties;
     }
 
@@ -167,46 +184,82 @@ public class AdminManagementService {
             .orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy đơn hàng."));
 
         if (!nextStatus.equals(order.getStatus())) {
-            Set<String> allowed = ALLOWED_ORDER_TRANSITIONS.getOrDefault(order.getStatus(), Set.of());
+            String prevStatus = order.getStatus();
+            Set<String> allowed = ALLOWED_ORDER_TRANSITIONS.getOrDefault(prevStatus, Set.of());
             if (!allowed.contains(nextStatus)) {
                 throw new ConflictException(
-                    "Không thể chuyển đơn hàng từ trạng thái \"" + order.getStatus() + "\" sang \"" + nextStatus + "\"."
+                    "Không thể chuyển đơn hàng từ trạng thái \"" + prevStatus + "\" sang \"" + nextStatus + "\"."
                 );
             }
-            boolean wasActive = !"CANCELLED".equals(order.getStatus()) && !"FAILED".equals(order.getStatus());
-            order.setStatus(nextStatus);
-
-            if (("PAID".equals(nextStatus) || "COMPLETED".equals(nextStatus)) && order.getInvoiceSignature() == null) {
-                order.setInvoiceSignature(HmacUtil.hmacSha256Hex(
-                    appProperties.security().invoiceHmacSecret(),
-                    order.getId() + "|" + order.getOrderCode() + "|" + order.getTotalAmount() + "|" + LocalDateTime.now()
-                ));
-            }
-            orderRepository.save(order);
+            boolean wasActive = !"CANCELLED".equals(prevStatus) && !"FAILED".equals(prevStatus);
+            boolean wasPending = "PENDING_PAYMENT".equals(prevStatus);
 
             if ("CANCELLED".equals(nextStatus) || "FAILED".equals(nextStatus)) {
-                order.setCancelReason("ADMIN_" + nextStatus);
-                orderRepository.save(order);
+                int updated = orderRepository.transitionOrderStatusIfIn(
+                    orderId,
+                    List.of(prevStatus),
+                    nextStatus,
+                    "ADMIN_" + nextStatus
+                );
+                if (updated == 0) {
+                    throw new ConflictException("Đơn hàng vừa thay đổi trạng thái bởi giao dịch khác, vui lòng tải lại.");
+                }
+                order = orderRepository.findById(orderId).orElse(order);
                 if (wasActive) {
                     orderLifecycleService.releaseResourcesOnAdminCancel(orderId);
                 }
-            } else if ("PAID".equals(nextStatus) || "COMPLETED".equals(nextStatus)) {
-                paymentTransactionRepository.findTopByOrderIdOrderByCreatedAtDesc(orderId).ifPresent(txn -> {
-                    txn.setStatus("SUCCESS");
-                    txn.setChecksumVerified(true);
-                    if (txn.getPaidAt() == null) {
-                        txn.setPaidAt(LocalDateTime.now());
+            } else {
+                order.setStatus(nextStatus);
+                if (("PAID".equals(nextStatus) || "COMPLETED".equals(nextStatus)) && order.getInvoiceSignature() == null) {
+                    order.setInvoiceSignature(HmacUtil.hmacSha256Hex(
+                        appProperties.security().invoiceHmacSecret(),
+                        order.getId() + "|" + order.getOrderCode() + "|" + order.getTotalAmount() + "|" + LocalDateTime.now()
+                    ));
+                }
+                orderRepository.save(order);
+
+                if ("PROCESSING".equals(nextStatus)) {
+                    for (Booking bk : bookingRepository.findByOrderId(orderId)) {
+                        if ("PENDING_PAYMENT".equals(bk.getStatus())) {
+                            bk.setStatus("CONFIRMED");
+                            bookingRepository.save(bk);
+                        }
                     }
-                    paymentTransactionRepository.save(txn);
-                });
-                List<Booking> bookings = bookingRepository.findByOrderId(orderId);
-                for (Booking bk : bookings) {
-                    if ("COMPLETED".equals(nextStatus) && !"CANCELLED".equals(bk.getStatus())) {
-                        bk.setStatus("COMPLETED");
-                        bookingRepository.save(bk);
-                    } else if ("PENDING_PAYMENT".equals(bk.getStatus())) {
-                        bk.setStatus("CONFIRMED");
-                        bookingRepository.save(bk);
+                } else if ("PAID".equals(nextStatus) || "COMPLETED".equals(nextStatus)) {
+                    paymentTransactionRepository.findTopByOrderIdOrderByCreatedAtDesc(orderId).ifPresent(txn -> {
+                        txn.setStatus("SUCCESS");
+                        txn.setChecksumVerified(true);
+                        if (txn.getPaidAt() == null) {
+                            txn.setPaidAt(LocalDateTime.now());
+                        }
+                        paymentTransactionRepository.save(txn);
+                    });
+                    List<Booking> bookings = bookingRepository.findByOrderId(orderId);
+                    for (Booking bk : bookings) {
+                        if ("COMPLETED".equals(nextStatus) && !"CANCELLED".equals(bk.getStatus())) {
+                            bk.setStatus("COMPLETED");
+                            bookingRepository.save(bk);
+                        } else if ("PENDING_PAYMENT".equals(bk.getStatus())) {
+                            bk.setStatus("CONFIRMED");
+                            bookingRepository.save(bk);
+                        }
+                        if (!"CANCELLED".equals(bk.getStatus()) && !careReminderRepository.existsByBookingId(bk.getId())) {
+                            PetService srv = petServiceRepository.findById(bk.getServiceId()).orElse(null);
+                            if (srv != null && srv.getReminderCycleDays() != null) {
+                                CareReminder reminder = new CareReminder();
+                                reminder.setUserId(order.getUserId());
+                                reminder.setBookingId(bk.getId());
+                                reminder.setPetId(bk.getPetId());
+                                reminder.setRecommendedServiceId(srv.getId());
+                                reminder.setReminderType("VACCINATION".equals(srv.getCategory()) ? "Tiêm phòng định kỳ" : "Chăm sóc Spa định kỳ");
+                                reminder.setDueDate(bk.getBookingDate().plusDays(srv.getReminderCycleDays()));
+                                reminder.setStatus("PENDING");
+                                careReminderRepository.save(reminder);
+                            }
+                        }
+                    }
+                    if (wasPending) {
+                        eventPublisher.publishEvent(new OrderConfirmedEvent(orderId));
                     }
                 }
             }
@@ -258,6 +311,7 @@ public class AdminManagementService {
 
             if ("CANCELLED".equals(nextStatus) && !wasCancelled) {
                 slotRepository.releaseSlotAtomically(booking.getSlotId());
+                careReminderRepository.deleteByBookingId(booking.getId());
             }
 
             notificationService.createNotification(
@@ -323,8 +377,11 @@ public class AdminManagementService {
         }
         if (Boolean.TRUE.equals(req.toggleFlashSale())) {
             p.setIsFlashSale(!Boolean.TRUE.equals(p.getIsFlashSale()));
-            if (Boolean.TRUE.equals(p.getIsFlashSale()) && p.getFlashSaleLimit() == null) {
-                p.setFlashSaleLimit(Math.max(10, p.getStockQty()));
+            if (Boolean.TRUE.equals(p.getIsFlashSale())) {
+                int sold = p.getFlashSaleSold() != null ? p.getFlashSaleSold() : 0;
+                if (p.getFlashSaleLimit() == null || p.getFlashSaleLimit() < sold) {
+                    p.setFlashSaleLimit(sold + Math.max(10, p.getStockQty()));
+                }
             }
         }
         return ProductDto.from(productRepository.save(p), List.of());
@@ -334,8 +391,10 @@ public class AdminManagementService {
     public void deleteProduct(UUID productId) {
         Product p = productRepository.findById(productId)
             .orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy sản phẩm."));
-        if (orderItemRepository.existsByProductId(productId) || comboPackageRepository.existsByProductId(productId)) {
-            throw new ConflictException("Không thể xóa sản phẩm đã phát sinh đơn hàng hoặc nằm trong Combo.");
+        if (orderItemRepository.existsByProductId(productId)
+            || comboPackageRepository.existsByProductId(productId)
+            || reviewRepository.existsByProductId(productId)) {
+            throw new ConflictException("Không thể xóa sản phẩm đã phát sinh đơn hàng, đánh giá hoặc nằm trong Combo.");
         }
         productRepository.delete(p);
     }
@@ -349,7 +408,7 @@ public class AdminManagementService {
         s.setSlug(uniqueServiceSlug(req.name(), null));
         s.setRatingAvg(new BigDecimal("5.0"));
         s.setReviewCount(0);
-        applyServiceFields(s, req);
+        applyServiceFields(s, req, false);
         PetService saved = petServiceRepository.save(s);
         syncServiceBranches(saved, req.branchIds());
         return PetServiceDto.from(saved, List.of());
@@ -361,7 +420,7 @@ public class AdminManagementService {
         PetService s = petServiceRepository.findById(serviceId)
             .orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy dịch vụ."));
         s.setSlug(uniqueServiceSlug(req.name(), s.getId()));
-        applyServiceFields(s, req);
+        applyServiceFields(s, req, true);
         PetService saved = petServiceRepository.save(s);
         syncServiceBranches(saved, req.branchIds());
         return PetServiceDto.from(saved, List.of());
@@ -373,8 +432,9 @@ public class AdminManagementService {
             .orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy dịch vụ."));
         if (bookingRepository.existsByServiceId(serviceId)
             || comboPackageRepository.existsByServiceId(serviceId)
-            || careReminderRepository.existsByRecommendedServiceId(serviceId)) {
-            throw new ConflictException("Không thể xóa dịch vụ đã phát sinh lịch hẹn hoặc đang gắn với Combo.");
+            || careReminderRepository.existsByRecommendedServiceId(serviceId)
+            || reviewRepository.existsByServiceId(serviceId)) {
+            throw new ConflictException("Không thể xóa dịch vụ đã phát sinh lịch hẹn, đánh giá hoặc đang gắn với Combo.");
         }
         for (Branch b : branchRepository.findAll()) {
             if (b.getServicesAvailable().removeIf(item -> item.getId().equals(serviceId))) {
@@ -506,7 +566,20 @@ public class AdminManagementService {
             : req.name().trim());
         boolean flash = Boolean.TRUE.equals(req.isFlashSale());
         p.setIsFlashSale(flash);
-        p.setFlashSaleLimit(flash ? (req.flashSaleLimit() != null ? req.flashSaleLimit() : Math.max(20, req.stock())) : null);
+        if (flash) {
+            int sold = p.getFlashSaleSold() != null ? p.getFlashSaleSold() : 0;
+            Integer resolvedLimit;
+            if (req.flashSaleLimit() != null && req.flashSaleLimit() > 0) {
+                resolvedLimit = Math.max(req.flashSaleLimit(), sold);
+            } else if (p.getFlashSaleLimit() != null && p.getFlashSaleLimit() > 0) {
+                resolvedLimit = Math.max(p.getFlashSaleLimit(), sold);
+            } else {
+                resolvedLimit = sold + Math.max(10, req.stock());
+            }
+            p.setFlashSaleLimit(resolvedLimit);
+        } else {
+            p.setFlashSaleLimit(null);
+        }
     }
 
     private void validateServiceReq(ServiceUpsertRequest req) {
@@ -518,7 +591,7 @@ public class AdminManagementService {
         }
     }
 
-    private void applyServiceFields(PetService s, ServiceUpsertRequest req) {
+    private void applyServiceFields(PetService s, ServiceUpsertRequest req, boolean isUpdate) {
         s.setName(req.name().trim());
         s.setCategory(req.category() != null && !req.category().isBlank() ? req.category().trim().toUpperCase(Locale.ROOT) : "SPA");
         s.setPetType(req.petType() != null && !req.petType().isBlank() ? req.petType().trim().toUpperCase(Locale.ROOT) : "ALL");
@@ -532,7 +605,11 @@ public class AdminManagementService {
         s.setDescription(req.description() != null && !req.description().isBlank()
             ? req.description().trim()
             : req.name().trim());
-        s.setReminderCycleDays(req.reminderCycleDays());
+        if (req.reminderCycleDays() != null) {
+            s.setReminderCycleDays(req.reminderCycleDays() > 0 ? req.reminderCycleDays() : null);
+        } else if (!isUpdate) {
+            s.setReminderCycleDays(null);
+        }
     }
 
     private void syncServiceBranches(PetService service, List<String> branchIds) {
@@ -603,7 +680,9 @@ public class AdminManagementService {
                 return LocalDate.parse(trimmed).atTime(23, 59, 59);
             }
             if (trimmed.endsWith("Z") || trimmed.matches(".*[+-]\\d{2}:\\d{2}$")) {
-                return OffsetDateTime.parse(trimmed).toLocalDateTime();
+                return OffsetDateTime.parse(trimmed)
+                    .atZoneSameInstant(ZoneId.of("Asia/Ho_Chi_Minh"))
+                    .toLocalDateTime();
             }
             return LocalDateTime.parse(trimmed);
         } catch (DateTimeParseException ex) {
@@ -656,6 +735,46 @@ public class AdminManagementService {
             case "FAILED" -> "Thanh toán lỗi";
             default -> status;
         };
+    }
+
+    @Transactional(readOnly = true)
+    public List<AdminTrackingEventDto> listTrackingEvents(String eventName, String utmSource, int limit) {
+        int safeLimit = Math.min(200, Math.max(1, limit));
+        String eventFilter = eventName != null ? eventName.trim() : "";
+        String utmFilter = utmSource != null ? utmSource.trim() : "";
+
+        return trackingEventRepository.findAll(Sort.by(Sort.Direction.DESC, "occurredAt")).stream()
+            .filter(e -> eventFilter.isEmpty() || "ALL".equalsIgnoreCase(eventFilter) || eventFilter.equalsIgnoreCase(e.getEventName()))
+            .filter(e -> utmFilter.isEmpty() || "ALL".equalsIgnoreCase(utmFilter) || utmFilter.equalsIgnoreCase(e.getUtmSource()))
+            .limit(safeLimit)
+            .map(this::toTrackingEventDto)
+            .toList();
+    }
+
+    @Transactional
+    public void clearTrackingEvents() {
+        trackingEventRepository.deleteAllInBatch();
+    }
+
+    private AdminTrackingEventDto toTrackingEventDto(TrackingEvent e) {
+        return new AdminTrackingEventDto(
+            e.getEventId(),
+            e.getEventName(),
+            e.getOccurredAt(),
+            e.getSessionId(),
+            e.getUserId() != null ? e.getUserId().toString() : null,
+            e.getPagePath(),
+            e.getEntityType(),
+            e.getEntityId(),
+            e.getOrderId(),
+            e.getValue(),
+            e.getUtmSource(),
+            e.getUtmMedium(),
+            e.getUtmCampaign(),
+            e.getRefCode(),
+            e.getDeviceType(),
+            Boolean.TRUE.equals(e.getIsSuspicious())
+        );
     }
 
     private String translateBookingStatus(String status) {

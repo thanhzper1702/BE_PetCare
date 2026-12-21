@@ -12,8 +12,8 @@ import com.petcare.o2o.module.branch.BranchTimeSlotRepository;
 import com.petcare.o2o.module.catalog.PetService;
 import com.petcare.o2o.module.catalog.PetServiceRepository;
 import com.petcare.o2o.module.catalog.ProductRepository;
-import com.petcare.o2o.module.notification.EmailService;
 import com.petcare.o2o.module.notification.NotificationService;
+import com.petcare.o2o.module.notification.OrderConfirmedEvent;
 import com.petcare.o2o.module.order.OrderDtos.OrderRecordDto;
 import com.petcare.o2o.module.payment.PaymentTransaction;
 import com.petcare.o2o.module.payment.PaymentTransactionRepository;
@@ -22,6 +22,7 @@ import com.petcare.o2o.module.pet.CareReminderRepository;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.UUID;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
@@ -39,7 +40,7 @@ public class OrderLifecycleService {
     private final PetServiceRepository petServiceRepository;
     private final CareReminderRepository careReminderRepository;
     private final AppProperties appProperties;
-    private final EmailService emailService;
+    private final ApplicationEventPublisher eventPublisher;
     private final NotificationService notificationService;
     private final OrderMapperService orderMapperService;
 
@@ -54,7 +55,7 @@ public class OrderLifecycleService {
         PetServiceRepository petServiceRepository,
         CareReminderRepository careReminderRepository,
         AppProperties appProperties,
-        EmailService emailService,
+        ApplicationEventPublisher eventPublisher,
         NotificationService notificationService,
         OrderMapperService orderMapperService
     ) {
@@ -68,7 +69,7 @@ public class OrderLifecycleService {
         this.petServiceRepository = petServiceRepository;
         this.careReminderRepository = careReminderRepository;
         this.appProperties = appProperties;
-        this.emailService = emailService;
+        this.eventPublisher = eventPublisher;
         this.notificationService = notificationService;
         this.orderMapperService = orderMapperService;
     }
@@ -138,7 +139,7 @@ public class OrderLifecycleService {
             "order_paid_" + order.getId()
         );
 
-        emailService.sendOrderConfirmedEmail(orderId);
+        eventPublisher.publishEvent(new OrderConfirmedEvent(orderId));
         return true;
     }
 
@@ -162,23 +163,32 @@ public class OrderLifecycleService {
             throw new ConflictException("Lịch hẹn đã check-in hoặc đang thực hiện, không thể hủy.");
         }
 
-        order.cancel("CUSTOMER_CANCELLED");
-        orderRepository.save(order);
+        int updated = orderRepository.transitionOrderStatusIfIn(
+            orderId,
+            List.of("PENDING_PAYMENT", "PROCESSING"),
+            "CANCELLED",
+            "CUSTOMER_CANCELLED"
+        );
+        if (updated == 0) {
+            throw new ConflictException("Đơn hàng vừa được cập nhật trạng thái khác, không thể hủy.");
+        }
+
+        Order refreshed = orderRepository.findById(orderId).orElse(order);
         releaseOrderResources(orderId, "CANCELLED", null, null);
 
         notificationService.createNotification(
-            order.getUserId(),
+            refreshed.getUserId(),
             "ORDER",
             "warning",
-            "Đã hủy đơn #" + order.getOrderCode(),
+            "Đã hủy đơn #" + refreshed.getOrderCode(),
             "Đơn hàng đã được hủy theo yêu cầu và hoàn trả khung giờ / tồn kho.",
             "/tai-khoan/don-hang",
-            order.getOrderCode(),
+            refreshed.getOrderCode(),
             null,
-            "order_cancel_" + order.getId()
+            "order_cancel_" + refreshed.getId()
         );
 
-        return orderMapperService.toOrderRecordDto(order);
+        return orderMapperService.toOrderRecordDto(refreshed);
     }
 
     @Transactional(propagation = Propagation.REQUIRES_NEW)
@@ -231,6 +241,7 @@ public class OrderLifecycleService {
                 bookingRepository.save(bk);
                 slotRepository.releaseSlotAtomically(bk.getSlotId());
             }
+            careReminderRepository.deleteByBookingId(bk.getId());
         }
 
         List<OrderItem> items = orderItemRepository.findByOrderId(orderId);

@@ -507,3 +507,7 @@ FROM users;
 | 10 | Bảo mật & Audit Log (BCrypt, Brute-force, RBAC violation, Đổi mật khẩu, Checksum/QR tampering) | [ ] | TC-01.3, TC-01.4, TC-04.4, TC-06.1, TC-08.3, TC-09.2 |
 | 11 | Account Portal Khách hàng (Hồ sơ, Địa chỉ mặc định, CRUD Thú cưng `petType`/`breed`, Lịch hẹn & Thông báo) | [ ] | TC-07.1, TC-09.1, TC-09.2, TC-09.3 |
 | 12 | Admin Portal & BI Dashboard (Phân tích doanh thu/CLV/Heatmap/Safety, Quản trị Đơn, Kho, Dịch vụ & Voucher) | [ ] | TC-10.1, TC-10.2, TC-10.3 |
+
+
+
+mvn spring-boot:run

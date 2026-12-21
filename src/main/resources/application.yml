@@ -1,5 +1,6 @@
 server:
   port: ${PORT:8080}
+  forward-headers-strategy: framework
 
 spring:
   config:
@@ -46,9 +47,9 @@ app:
     qr-hmac-secret: ${QR_HMAC_SECRET:petcare-qr-hmac-secret-2026-change-me}
     invoice-hmac-secret: ${INVOICE_HMAC_SECRET:petcare-invoice-hmac-secret-2026-change-me}
   cors:
-    allowed-origins: ${CORS_ALLOWED_ORIGINS:http://localhost:5173,https://petcare-o2o.vercel.app}
+    allowed-origins: ${CORS_ALLOWED_ORIGINS:http://localhost:5173,https://fe-pet-care.vercel.app,https://petcare-o2o.vercel.app}
   public-base-url: ${APP_PUBLIC_BASE_URL:http://localhost:8080}
-  fe-base-url: ${FE_PUBLIC_BASE_URL:https://petcare-o2o.vercel.app}
+  fe-base-url: ${FE_PUBLIC_BASE_URL:https://fe-pet-care.vercel.app}
   booking:
     hold-minutes: 5
     expiration-check-ms: 30000

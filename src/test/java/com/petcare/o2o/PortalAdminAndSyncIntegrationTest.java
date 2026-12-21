@@ -12,6 +12,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.petcare.o2o.module.booking.Booking;
+import com.petcare.o2o.module.booking.BookingRepository;
+import com.petcare.o2o.module.booking.QrTokenService;
 import com.petcare.o2o.module.notification.EmailService;
 import java.time.LocalDate;
 import java.util.UUID;
@@ -37,6 +40,12 @@ class PortalAdminAndSyncIntegrationTest {
 
     @Autowired
     private EmailService emailService;
+
+    @Autowired
+    private BookingRepository bookingRepository;
+
+    @Autowired
+    private QrTokenService qrTokenService;
 
     private String login(String email, String password) throws Exception {
         MvcResult res = mockMvc.perform(post("/api/auth/login")
@@ -179,8 +188,8 @@ class PortalAdminAndSyncIntegrationTest {
                   "serviceId": "%s",
                   "branchId": "%s",
                   "bookingDate": "%s",
-                  "startTime": "14:00",
-                  "endTime": "15:00",
+                  "startTime": "13:30",
+                  "endTime": "14:30",
                   "petInfo": {
                     "petName": "Milo",
                     "petType": "DOG",
@@ -202,13 +211,24 @@ class PortalAdminAndSyncIntegrationTest {
         JsonNode coJson = objectMapper.readTree(checkoutRes.getResponse().getContentAsString());
         String orderId = coJson.get("orderId").asText();
         String orderCode = coJson.get("orderCode").asText();
+        String payAtStoreReturnUrl = coJson.get("vnpayPaymentUrl").asText();
+        String returnSig = payAtStoreReturnUrl.substring(payAtStoreReturnUrl.indexOf("sig=") + 4);
 
-        // Verify PAY_AT_STORE return endpoint
+        // Unsigned unauthenticated PAY_AT_STORE return is rejected (prevents IDOR)
         mockMvc.perform(get("/api/payments/vnpay/return")
                 .param("method", "PAY_AT_STORE")
                 .param("vnp_ResponseCode", "00")
                 .param("vnp_TxnRef", orderCode)
                 .param("orderId", orderId))
+            .andExpect(status().isForbidden());
+
+        // Signed PAY_AT_STORE return endpoint succeeds
+        mockMvc.perform(get("/api/payments/vnpay/return")
+                .param("method", "PAY_AT_STORE")
+                .param("vnp_ResponseCode", "00")
+                .param("vnp_TxnRef", orderCode)
+                .param("orderId", orderId)
+                .param("sig", returnSig))
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.success").value(true))
             .andExpect(jsonPath("$.orderStatus").value("PROCESSING"))
@@ -301,14 +321,16 @@ class PortalAdminAndSyncIntegrationTest {
                 .header("Authorization", "Bearer " + adminToken))
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.kpis").exists())
-            .andExpect(jsonPath("$.monthlyTrend").isArray())
-            .andExpect(jsonPath("$.utmAttribution").isArray())
+            .andExpect(jsonPath("$.monthlyTrend[0].avgOrderValue").exists())
+            .andExpect(jsonPath("$.utmAttribution[0].visits").exists())
             .andExpect(jsonPath("$.heatmapCells").isArray())
             .andExpect(jsonPath("$.heatmapSlots[0]").value("08:30"))
             .andExpect(jsonPath("$.heatmapSlots[8]").value("19:00"))
-            .andExpect(jsonPath("$.crossSell").isArray())
-            .andExpect(jsonPath("$.clvSegments").isArray())
-            .andExpect(jsonPath("$.safety").exists());
+            .andExpect(jsonPath("$.crossSell[0].revenue").exists())
+            .andExpect(jsonPath("$.clvSegments[0].tier").value("Mới (1 đơn)"))
+            .andExpect(jsonPath("$.clvSegments[0].totalRevenue").exists())
+            .andExpect(jsonPath("$.safety.monthlyTrend[0].monthKey").exists())
+            .andExpect(jsonPath("$.safety.monthlyTrend[0].authAlerts").exists());
 
         // Create -> Patch -> Delete product
         MvcResult createProd = mockMvc.perform(post("/api/admin/products")
@@ -395,5 +417,494 @@ class PortalAdminAndSyncIntegrationTest {
         mockMvc.perform(delete("/api/admin/vouchers/" + renamed)
                 .header("Authorization", "Bearer " + adminToken))
             .andExpect(status().isNoContent());
+    }
+
+    @Test
+    void comboCheckoutAppliesComboPriceAndRejectsMismatchedCombo() throws Exception {
+        String token = login("minhanh@petcare.vn", "password123");
+        String date1 = LocalDate.now().plusDays(12).toString();
+        String date2 = LocalDate.now().plusDays(13).toString();
+        String date3 = LocalDate.now().plusDays(14).toString();
+
+        // 1. Exact combo pair: srv_spa_basic (220k) + prod_01 (365k) with combo_spa_poodle (499k)
+        mockMvc.perform(post("/api/orders/checkout")
+                .header("Authorization", "Bearer " + token)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                    {
+                      "customerName": "Nguyễn Minh Anh",
+                      "customerEmail": "minhanh@petcare.vn",
+                      "customerPhone": "0909123456",
+                      "deliveryMethod": "PICKUP_AT_BRANCH",
+                      "paymentMethod": "PAY_AT_STORE",
+                      "productItems": [{"productId": "prod_01", "quantity": 1, "isCrossSell": true, "comboId": "combo_spa_poodle"}],
+                      "bookingItems": [
+                        {
+                          "serviceId": "srv_spa_basic",
+                          "branchId": "br_q1",
+                          "bookingDate": "%s",
+                          "startTime": "08:30",
+                          "endTime": "09:30",
+                          "petInfo": {"petName": "Mochi", "petType": "DOG", "weightKg": 5.0}
+                        }
+                      ]
+                    }
+                    """.formatted(date1)))
+            .andExpect(status().isCreated())
+            .andExpect(jsonPath("$.totalAmount").value(499000));
+
+        // 2. Combo pair with qty=2: 1st unit gets 86k combo savings, 2nd unit gets 10% (36.5k) -> 950k - 122.5k = 827.5k
+        mockMvc.perform(post("/api/orders/checkout")
+                .header("Authorization", "Bearer " + token)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                    {
+                      "customerName": "Nguyễn Minh Anh",
+                      "customerEmail": "minhanh@petcare.vn",
+                      "customerPhone": "0909123456",
+                      "deliveryMethod": "PICKUP_AT_BRANCH",
+                      "paymentMethod": "PAY_AT_STORE",
+                      "productItems": [{"productId": "prod_01", "quantity": 2, "isCrossSell": true, "comboId": "combo_spa_poodle"}],
+                      "bookingItems": [
+                        {
+                          "serviceId": "srv_spa_basic",
+                          "branchId": "br_q1",
+                          "bookingDate": "%s",
+                          "startTime": "09:30",
+                          "endTime": "10:30",
+                          "petInfo": {"petName": "Mochi", "petType": "DOG", "weightKg": 5.0}
+                        }
+                      ]
+                    }
+                    """.formatted(date2)))
+            .andExpect(status().isCreated())
+            .andExpect(jsonPath("$.totalAmount").value(827500));
+
+        // 3. Mismatched product (prod_07 = 89k) claiming combo_spa_poodle gets only 10% cross-sell (8.9k) -> 220k + 89k - 8.9k = 300.1k
+        mockMvc.perform(post("/api/orders/checkout")
+                .header("Authorization", "Bearer " + token)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                    {
+                      "customerName": "Nguyễn Minh Anh",
+                      "customerEmail": "minhanh@petcare.vn",
+                      "customerPhone": "0909123456",
+                      "deliveryMethod": "PICKUP_AT_BRANCH",
+                      "paymentMethod": "PAY_AT_STORE",
+                      "productItems": [{"productId": "prod_07", "quantity": 1, "isCrossSell": true, "comboId": "combo_spa_poodle"}],
+                      "bookingItems": [
+                        {
+                          "serviceId": "srv_spa_basic",
+                          "branchId": "br_q1",
+                          "bookingDate": "%s",
+                          "startTime": "10:30",
+                          "endTime": "11:30",
+                          "petInfo": {"petName": "Mochi", "petType": "DOG", "weightKg": 5.0}
+                        }
+                      ]
+                    }
+                    """.formatted(date3)))
+            .andExpect(status().isCreated())
+            .andExpect(jsonPath("$.totalAmount").value(300100));
+    }
+
+    @Test
+    void checkinEnforcesStaffBranchAndBookingDateRules() throws Exception {
+        String customerToken = login("minhanh@petcare.vn", "password123");
+        String staffQ1Token = login("staff@petcare.vn", "password123");
+        String adminToken = login("admin@petcare.vn", "password123");
+        String bookingDate = LocalDate.now().plusDays(15).toString();
+
+        // Create CONFIRMED PAY_AT_STORE booking at Phú Nhuận (br_pn) while staff@petcare.vn belongs to Quận 1 (br_q1)
+        MvcResult res = mockMvc.perform(post("/api/orders/checkout")
+                .header("Authorization", "Bearer " + customerToken)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                    {
+                      "customerName": "Nguyễn Minh Anh",
+                      "customerEmail": "minhanh@petcare.vn",
+                      "customerPhone": "0909123456",
+                      "deliveryMethod": "PICKUP_AT_BRANCH",
+                      "paymentMethod": "PAY_AT_STORE",
+                      "bookingItems": [
+                        {
+                          "serviceId": "srv_cat_groom",
+                          "branchId": "br_pn",
+                          "bookingDate": "%s",
+                          "startTime": "13:30",
+                          "endTime": "14:30",
+                          "petInfo": {"petName": "Bông", "petType": "CAT", "weightKg": 4.2}
+                        }
+                      ]
+                    }
+                    """.formatted(bookingDate)))
+            .andExpect(status().isCreated())
+            .andReturn();
+
+        JsonNode json = objectMapper.readTree(res.getResponse().getContentAsString());
+        UUID orderId = UUID.fromString(json.get("orderId").asText());
+        String orderCode = json.get("orderCode").asText();
+        Booking booking = bookingRepository.findByOrderId(orderId).get(0);
+
+        // 1. Staff assigned to br_q1 cannot check in br_pn booking -> 403 Forbidden
+        mockMvc.perform(post("/api/bookings/check-in")
+                .header("Authorization", "Bearer " + staffQ1Token)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                    {"qrToken": "%s"}
+                    """.formatted(booking.getQrToken())))
+            .andExpect(status().isForbidden());
+
+        // 2. Admin checking in future booking -> 400 Bad Request
+        mockMvc.perform(post("/api/bookings/check-in")
+                .header("Authorization", "Bearer " + adminToken)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                    {"qrToken": "%s"}
+                    """.formatted(booking.getQrToken())))
+            .andExpect(status().isBadRequest());
+
+        // 3. Past booking date -> 400 Bad Request
+        LocalDate yesterday = LocalDate.now().minusDays(1);
+        String pastSig = qrTokenService.computeBookingSignature(booking.getId(), orderCode, "br_pn", yesterday, booking.getStartTime());
+        booking.setBookingDate(yesterday);
+        booking.setQrSignature(pastSig);
+        booking.setQrToken(qrTokenService.buildQrToken(orderCode, "br_pn", yesterday, booking.getStartTime(), pastSig));
+        bookingRepository.saveAndFlush(booking);
+
+        mockMvc.perform(post("/api/bookings/check-in")
+                .header("Authorization", "Bearer " + adminToken)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                    {"qrToken": "%s"}
+                    """.formatted(booking.getQrToken())))
+            .andExpect(status().isBadRequest());
+
+        // 4. Today booking date -> Multi-branch ADMIN succeeds (200 OK), while Q1 staff is still forbidden (403)
+        LocalDate today = LocalDate.now();
+        String todaySig = qrTokenService.computeBookingSignature(booking.getId(), orderCode, "br_pn", today, booking.getStartTime());
+        booking.setBookingDate(today);
+        booking.setQrSignature(todaySig);
+        booking.setQrToken(qrTokenService.buildQrToken(orderCode, "br_pn", today, booking.getStartTime(), todaySig));
+        bookingRepository.saveAndFlush(booking);
+
+        mockMvc.perform(post("/api/bookings/check-in")
+                .header("Authorization", "Bearer " + staffQ1Token)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                    {"qrToken": "%s"}
+                    """.formatted(booking.getQrToken())))
+            .andExpect(status().isForbidden());
+
+        mockMvc.perform(post("/api/bookings/check-in")
+                .header("Authorization", "Bearer " + adminToken)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                    {"qrToken": "%s"}
+                    """.formatted(booking.getQrToken())))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.status").value("CHECKED_IN"));
+    }
+
+    @Test
+    void adminMarketingEventsListFilterAndClearWork() throws Exception {
+        String customerToken = login("minhanh@petcare.vn", "password123");
+        String adminToken = login("admin@petcare.vn", "password123");
+
+        // Non-admin denied
+        mockMvc.perform(get("/api/admin/events")
+                .header("Authorization", "Bearer " + customerToken))
+            .andExpect(status().isForbidden());
+        mockMvc.perform(delete("/api/admin/events")
+                .header("Authorization", "Bearer " + customerToken))
+            .andExpect(status().isForbidden());
+
+        // Ingest real tracking event via /api/events/batch
+        String evtId = "evt_admin_test_" + System.nanoTime();
+        mockMvc.perform(post("/api/events/batch")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                    {
+                      "events": [
+                        {
+                          "eventId": "%s",
+                          "eventName": "view_item",
+                          "sessionId": "sess_admin_marketing",
+                          "pagePath": "/san-pham/hat-royal-canin",
+                          "entityType": "PRODUCT",
+                          "entityId": "prod_01",
+                          "utmSource": "tiktok",
+                          "utmMedium": "social",
+                          "utmCampaign": "combo_spa_thang_12",
+                          "deviceType": "mobile"
+                        }
+                      ]
+                    }
+                    """.formatted(evtId)))
+            .andExpect(status().isAccepted());
+
+        // Admin reads filtered tracking events from DB
+        mockMvc.perform(get("/api/admin/events")
+                .param("eventName", "view_item")
+                .param("utmSource", "tiktok")
+                .header("Authorization", "Bearer " + adminToken))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$[0].eventId").value(evtId))
+            .andExpect(jsonPath("$[0].utmSource").value("tiktok"))
+            .andExpect(jsonPath("$[0].deviceType").value("mobile"));
+
+        // Admin clears tracking events in DB
+        mockMvc.perform(delete("/api/admin/events")
+                .header("Authorization", "Bearer " + adminToken))
+            .andExpect(status().isNoContent());
+
+        mockMvc.perform(get("/api/admin/events")
+                .header("Authorization", "Bearer " + adminToken))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.length()").value(0));
+    }
+
+    @Test
+    void vaccineReminderNotificationSyncNewsletterAndCompletedReviewWork() throws Exception {
+        String customerToken = login("minhanh@petcare.vn", "password123");
+        String adminToken = login("admin@petcare.vn", "password123");
+
+        // 1. Pet with vaccine due in 15 days auto-generates 1 deduped in-app VACCINE notification
+        String dueLastVaccine = LocalDate.now().minusYears(1).plusDays(15).toString();
+        MvcResult petRes = mockMvc.perform(post("/api/pets")
+                .header("Authorization", "Bearer " + customerToken)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                    {
+                      "name": "Cà Phê",
+                      "petType": "DOG",
+                      "breed": "Corgi",
+                      "weightKg": 9.5,
+                      "lastVaccineDate": "%s",
+                      "notes": "Nhắc tiêm định kỳ"
+                    }
+                    """.formatted(dueLastVaccine)))
+            .andExpect(status().isCreated())
+            .andReturn();
+        String petId = objectMapper.readTree(petRes.getResponse().getContentAsString()).get("id").asText();
+
+        MvcResult notif1 = mockMvc.perform(get("/api/notifications")
+                .header("Authorization", "Bearer " + customerToken))
+            .andExpect(status().isOk())
+            .andReturn();
+        JsonNode list1 = objectMapper.readTree(notif1.getResponse().getContentAsString());
+        long vaccineCount1 = 0;
+        for (JsonNode n : list1) {
+            if ("VACCINE".equals(n.get("category").asText()) && n.get("title").asText().contains("Cà Phê")) {
+                vaccineCount1++;
+            }
+        }
+        assertThat(vaccineCount1).isEqualTo(1);
+
+        // Calling GET /api/notifications again does NOT duplicate the reminder
+        MvcResult notif2 = mockMvc.perform(get("/api/notifications")
+                .header("Authorization", "Bearer " + customerToken))
+            .andExpect(status().isOk())
+            .andReturn();
+        long vaccineCount2 = 0;
+        for (JsonNode n : objectMapper.readTree(notif2.getResponse().getContentAsString())) {
+            if ("VACCINE".equals(n.get("category").asText()) && n.get("title").asText().contains("Cà Phê")) {
+                vaccineCount2++;
+            }
+        }
+        assertThat(vaccineCount2).isEqualTo(1);
+
+        mockMvc.perform(delete("/api/pets/" + petId)
+                .header("Authorization", "Bearer " + customerToken))
+            .andExpect(status().isNoContent());
+
+        // 2. Public newsletter subscribe: new -> 201, duplicate -> 200 alreadySubscribed=true, invalid -> 400
+        String subEmail = "reader_" + System.nanoTime() + "@petcare.vn";
+        mockMvc.perform(post("/api/newsletter/subscribe")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                    {"email": "%s", "source": "footer"}
+                    """.formatted(subEmail)))
+            .andExpect(status().isCreated())
+            .andExpect(jsonPath("$.subscribed").value(true))
+            .andExpect(jsonPath("$.alreadySubscribed").value(false));
+
+        mockMvc.perform(post("/api/newsletter/subscribe")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                    {"email": "%s", "source": "footer"}
+                    """.formatted(subEmail.toUpperCase())))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.subscribed").value(true))
+            .andExpect(jsonPath("$.alreadySubscribed").value(true));
+
+        mockMvc.perform(post("/api/newsletter/subscribe")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"email\": \"not-an-email\"}"))
+            .andExpect(status().isBadRequest());
+
+        // 3. COMPLETED PAY_AT_STORE service order qualifies for verifiedPurchase=true review
+        String dateStr = LocalDate.now().plusDays(16).toString();
+        MvcResult ordRes = mockMvc.perform(post("/api/orders/checkout")
+                .header("Authorization", "Bearer " + customerToken)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                    {
+                      "customerName": "Nguyễn Minh Anh",
+                      "customerEmail": "minhanh@petcare.vn",
+                      "customerPhone": "0909123456",
+                      "deliveryMethod": "PICKUP_AT_BRANCH",
+                      "paymentMethod": "PAY_AT_STORE",
+                      "bookingItems": [
+                        {
+                          "serviceId": "srv_puppy_first",
+                          "branchId": "br_q1",
+                          "bookingDate": "%s",
+                          "startTime": "15:30",
+                          "endTime": "16:30",
+                          "petInfo": {"petName": "Sữa", "petType": "DOG", "weightKg": 3.0}
+                        }
+                      ]
+                    }
+                    """.formatted(dateStr)))
+            .andExpect(status().isCreated())
+            .andReturn();
+        String completedOrderId = objectMapper.readTree(ordRes.getResponse().getContentAsString()).get("orderId").asText();
+
+        mockMvc.perform(patch("/api/admin/orders/" + completedOrderId + "/status")
+                .header("Authorization", "Bearer " + adminToken)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"status\": \"COMPLETED\"}"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.status").value("COMPLETED"));
+
+        mockMvc.perform(post("/api/reviews")
+                .header("Authorization", "Bearer " + customerToken)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                    {
+                      "targetType": "SERVICE",
+                      "targetId": "srv_puppy_first",
+                      "rating": 5,
+                      "comment": "Bác sĩ khám rất nhẹ nhàng, tư vấn lịch tiêm rõ ràng!"
+                    }
+                    """))
+            .andExpect(status().isCreated())
+            .andExpect(jsonPath("$.verifiedPurchase").value(true));
+    }
+
+    @Test
+    void securityHardeningFlashSaleSlotsTrackingAndErrorHandlingWork() throws Exception {
+        String customerToken = login("minhanh@petcare.vn", "password123");
+        String adminToken = login("admin@petcare.vn", "password123");
+
+        // 1. GET /api/products?isFlashSale=true returns only Flash Sale products
+        MvcResult flashRes = mockMvc.perform(get("/api/products")
+                .param("isFlashSale", "true")
+                .param("page", "1")
+                .param("pageSize", "20"))
+            .andExpect(status().isOk())
+            .andReturn();
+        JsonNode flashItems = objectMapper.readTree(flashRes.getResponse().getContentAsString()).get("items");
+        assertThat(flashItems.size()).isGreaterThan(0);
+        assertThat(flashItems.size()).isLessThan(44);
+        for (JsonNode item : flashItems) {
+            assertThat(item.get("isFlashSale").asBoolean()).isTrue();
+        }
+
+        // 2. TimeSlotDto exposes isPast boolean
+        String tomorrow = LocalDate.now().plusDays(1).toString();
+        mockMvc.perform(get("/api/branches/br_q1/slots").param("date", tomorrow))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$[0].isPast").value(false));
+
+        // 3. Checkout rejects non-standard time slot (08:31-09:31) and >30-day advance booking with 400
+        mockMvc.perform(post("/api/orders/checkout")
+                .header("Authorization", "Bearer " + customerToken)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                    {
+                      "customerName": "Nguyễn Minh Anh",
+                      "customerEmail": "minhanh@petcare.vn",
+                      "customerPhone": "0909123456",
+                      "deliveryMethod": "PICKUP_AT_BRANCH",
+                      "paymentMethod": "PAY_AT_STORE",
+                      "bookingItems": [
+                        {
+                          "serviceId": "srv_spa_basic",
+                          "branchId": "br_q1",
+                          "bookingDate": "%s",
+                          "startTime": "08:31",
+                          "endTime": "09:31",
+                          "petInfo": {"petName": "Mochi", "petType": "DOG", "weightKg": 5.0}
+                        }
+                      ]
+                    }
+                    """.formatted(tomorrow)))
+            .andExpect(status().isBadRequest());
+
+        String tooFar = LocalDate.now().plusDays(35).toString();
+        mockMvc.perform(post("/api/orders/checkout")
+                .header("Authorization", "Bearer " + customerToken)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                    {
+                      "customerName": "Nguyễn Minh Anh",
+                      "customerEmail": "minhanh@petcare.vn",
+                      "customerPhone": "0909123456",
+                      "deliveryMethod": "PICKUP_AT_BRANCH",
+                      "paymentMethod": "PAY_AT_STORE",
+                      "bookingItems": [
+                        {
+                          "serviceId": "srv_spa_basic",
+                          "branchId": "br_q1",
+                          "bookingDate": "%s",
+                          "startTime": "08:30",
+                          "endTime": "09:30",
+                          "petInfo": {"petName": "Mochi", "petType": "DOG", "weightKg": 5.0}
+                        }
+                      ]
+                    }
+                    """.formatted(tooFar)))
+            .andExpect(status().isBadRequest());
+
+        // 4. Anonymous /api/events/batch ignores spoofed/non-existent userId instead of FK 500
+        String spoofEvt = "evt_spoof_" + System.nanoTime();
+        mockMvc.perform(post("/api/events/batch")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                    {
+                      "events": [
+                        {
+                          "eventId": "%s",
+                          "eventName": "PAGE_VIEW",
+                          "sessionId": "sess_spoof",
+                          "userId": "00000000-0000-0000-0000-000000000099",
+                          "pagePath": "/",
+                          "utmSource": "Direct",
+                          "deviceType": "desktop"
+                        }
+                      ]
+                    }
+                    """.formatted(spoofEvt)))
+            .andExpect(status().isAccepted())
+            .andExpect(jsonPath("$.acceptedCount").value(1));
+
+        mockMvc.perform(get("/api/admin/events")
+                .param("eventName", "page_view")
+                .header("Authorization", "Bearer " + adminToken))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$[0].eventId").value(spoofEvt))
+            .andExpect(jsonPath("$[0].userId").isEmpty());
+
+        // 5. Framework errors return 400 / 405 instead of 500
+        mockMvc.perform(post("/api/auth/login")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{bad-json"))
+            .andExpect(status().isBadRequest());
+
+        mockMvc.perform(delete("/api/combos")
+                .header("Authorization", "Bearer " + customerToken))
+            .andExpect(status().isMethodNotAllowed());
     }
 }

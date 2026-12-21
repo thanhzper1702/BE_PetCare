@@ -29,11 +29,12 @@ public class CatalogController {
         @RequestParam(required = false) String petType,
         @RequestParam(required = false) BigDecimal minPrice,
         @RequestParam(required = false) BigDecimal maxPrice,
+        @RequestParam(required = false) Boolean isFlashSale,
         @RequestParam(defaultValue = "featured") String sortBy,
         @RequestParam(defaultValue = "1") int page,
         @RequestParam(defaultValue = "12") int pageSize
     ) {
-        return catalogService.getProducts(search, category, petType, minPrice, maxPrice, sortBy, page, pageSize);
+        return catalogService.getProducts(search, category, petType, minPrice, maxPrice, isFlashSale, sortBy, page, pageSize);
     }
 
     @GetMapping("/products/{slug}")

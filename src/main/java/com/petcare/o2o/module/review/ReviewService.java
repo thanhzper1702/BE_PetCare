@@ -78,7 +78,7 @@ public class ReviewService {
 
         String type = normalizeType(request.targetType());
         List<Order> paidOrders = orderRepository.findByUserIdOrderByCreatedAtDesc(userId).stream()
-            .filter(o -> "PAID".equals(o.getStatus()))
+            .filter(o -> "PAID".equals(o.getStatus()) || "COMPLETED".equals(o.getStatus()))
             .toList();
         List<UUID> paidOrderIds = paidOrders.stream().map(Order::getId).toList();
 

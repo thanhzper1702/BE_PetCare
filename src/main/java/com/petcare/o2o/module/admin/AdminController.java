@@ -2,6 +2,7 @@ package com.petcare.o2o.module.admin;
 
 import com.petcare.o2o.module.admin.AdminDtos.AdminAnalyticsOverviewDto;
 import com.petcare.o2o.module.admin.AdminDtos.AdminOrderRecordDto;
+import com.petcare.o2o.module.admin.AdminDtos.AdminTrackingEventDto;
 import com.petcare.o2o.module.admin.AdminDtos.PatchProductRequest;
 import com.petcare.o2o.module.admin.AdminDtos.PatchVoucherRequest;
 import com.petcare.o2o.module.admin.AdminDtos.ProductUpsertRequest;
@@ -166,5 +167,20 @@ public class AdminController {
     @ResponseStatus(HttpStatus.NO_CONTENT)
     public void deleteVoucher(@PathVariable String code) {
         adminManagementService.deleteVoucher(code);
+    }
+
+    @GetMapping("/events")
+    public List<AdminTrackingEventDto> listTrackingEvents(
+        @RequestParam(required = false) String eventName,
+        @RequestParam(required = false) String utmSource,
+        @RequestParam(defaultValue = "100") int limit
+    ) {
+        return adminManagementService.listTrackingEvents(eventName, utmSource, limit);
+    }
+
+    @DeleteMapping("/events")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void clearTrackingEvents() {
+        adminManagementService.clearTrackingEvents();
     }
 }

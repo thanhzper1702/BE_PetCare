@@ -1,5 +1,6 @@
 package com.petcare.o2o.module.branch;
 
+import com.petcare.o2o.common.exception.BadRequestException;
 import java.time.LocalDate;
 import java.time.LocalTime;
 import java.util.ArrayList;
@@ -12,6 +13,7 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 public class SlotGeneratorService {
 
+    public static final int MAX_BOOKING_ADVANCE_DAYS = 30;
     private static final int DEFAULT_CAPACITY = 4;
     private static final List<LocalTime[]> BASE_SLOTS = List.of(
         new LocalTime[] { LocalTime.of(8, 30), LocalTime.of(9, 30) },
@@ -26,9 +28,24 @@ public class SlotGeneratorService {
     );
 
     private final BranchTimeSlotRepository slotRepository;
+    private final SlotInsertHelper slotInsertHelper;
 
-    public SlotGeneratorService(BranchTimeSlotRepository slotRepository) {
+    public SlotGeneratorService(
+        BranchTimeSlotRepository slotRepository,
+        SlotInsertHelper slotInsertHelper
+    ) {
         this.slotRepository = slotRepository;
+        this.slotInsertHelper = slotInsertHelper;
+    }
+
+    public boolean isStandardSlot(LocalTime startTime, LocalTime endTime) {
+        if (startTime == null || endTime == null) return false;
+        for (LocalTime[] pair : BASE_SLOTS) {
+            if (pair[0].equals(startTime) && pair[1].equals(endTime)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     @Transactional
@@ -39,7 +56,7 @@ public class SlotGeneratorService {
         }
 
         LocalDate today = LocalDate.now();
-        if (date.isBefore(today) || date.isAfter(today.plusDays(30))) {
+        if (date.isBefore(today) || date.isAfter(today.plusDays(MAX_BOOKING_ADVANCE_DAYS))) {
             return existing;
         }
 
@@ -56,26 +73,24 @@ public class SlotGeneratorService {
         }
 
         try {
-            slotRepository.saveAllAndFlush(toCreate);
+            slotInsertHelper.insertBatch(toCreate);
         } catch (DataIntegrityViolationException ignored) {
-            // Another concurrent request already initialized slots for this branch/date
+            // Concurrent initialization rolled back cleanly in REQUIRES_NEW; safe to re-query in PostgreSQL
         }
         return slotRepository.findByBranchIdAndSlotDateOrderByStartTimeAsc(branchId, date);
     }
 
     @Transactional
     public BranchTimeSlot ensureSpecificSlot(UUID branchId, LocalDate date, LocalTime startTime, LocalTime endTime) {
+        if (!isStandardSlot(startTime, endTime)) {
+            throw new BadRequestException("Khung giờ " + startTime + " - " + endTime + " không nằm trong danh sách khung giờ tiêu chuẩn của chi nhánh.");
+        }
+        LocalDate today = LocalDate.now();
+        if (date.isAfter(today.plusDays(MAX_BOOKING_ADVANCE_DAYS))) {
+            throw new BadRequestException("Chỉ hỗ trợ đặt lịch trước tối đa " + MAX_BOOKING_ADVANCE_DAYS + " ngày.");
+        }
         ensureSlotsForDate(branchId, date);
         return slotRepository.findByBranchIdAndSlotDateAndStartTime(branchId, date, startTime)
-            .orElseGet(() -> {
-                BranchTimeSlot custom = new BranchTimeSlot();
-                custom.setBranchId(branchId);
-                custom.setSlotDate(date);
-                custom.setStartTime(startTime);
-                custom.setEndTime(endTime);
-                custom.setMaxCapacity(DEFAULT_CAPACITY);
-                custom.setBookedCount(0);
-                return slotRepository.saveAndFlush(custom);
-            });
+            .orElseThrow(() -> new BadRequestException("Không tìm thấy khung giờ khả dụng cho ngày đã chọn."));
     }
 }

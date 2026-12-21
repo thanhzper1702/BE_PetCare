@@ -1,8 +1,12 @@
 package com.petcare.o2o.module.payment;
 
 import com.petcare.o2o.common.exception.BadRequestException;
+import com.petcare.o2o.common.exception.ForbiddenException;
 import com.petcare.o2o.common.exception.ResourceNotFoundException;
+import com.petcare.o2o.common.security.UserPrincipal;
+import com.petcare.o2o.common.util.HmacUtil;
 import com.petcare.o2o.common.util.IpUtils;
+import com.petcare.o2o.config.AppProperties;
 import com.petcare.o2o.module.auth.SecurityAuditService;
 import com.petcare.o2o.module.order.Order;
 import com.petcare.o2o.module.order.OrderDtos.OrderRecordDto;
@@ -17,6 +21,7 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
@@ -33,6 +38,7 @@ public class VnpayController {
     private final OrderLifecycleService orderLifecycleService;
     private final OrderMapperService orderMapperService;
     private final SecurityAuditService securityAuditService;
+    private final AppProperties appProperties;
 
     public VnpayController(
         VnpayService vnpayService,
@@ -40,7 +46,8 @@ public class VnpayController {
         OrderRepository orderRepository,
         OrderLifecycleService orderLifecycleService,
         OrderMapperService orderMapperService,
-        SecurityAuditService securityAuditService
+        SecurityAuditService securityAuditService,
+        AppProperties appProperties
     ) {
         this.vnpayService = vnpayService;
         this.paymentTransactionRepository = paymentTransactionRepository;
@@ -48,6 +55,7 @@ public class VnpayController {
         this.orderLifecycleService = orderLifecycleService;
         this.orderMapperService = orderMapperService;
         this.securityAuditService = securityAuditService;
+        this.appProperties = appProperties;
     }
 
     @GetMapping("/ipn")
@@ -142,6 +150,7 @@ public class VnpayController {
     @Operation(summary = "VNPay Return verification endpoint for frontend callback page")
     public ResponseEntity<VnpayReturnResponse> handleReturn(
         @RequestParam Map<String, String> params,
+        @AuthenticationPrincipal UserPrincipal principal,
         HttpServletRequest request
     ) {
         String method = params.get("method");
@@ -150,10 +159,30 @@ public class VnpayController {
             if (txnRef == null || txnRef.isBlank()) {
                 throw new BadRequestException("Thiếu mã đơn hàng vnp_TxnRef");
             }
-            Order order = orderRepository.findByOrderCode(txnRef.trim())
-                .orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy đơn hàng"));
-            if (!"PAY_AT_STORE".equals(order.getPaymentMethod())) {
-                throw new BadRequestException("Đơn hàng này yêu cầu xác thực thanh toán VNPay.");
+            Order order = orderRepository.findByOrderCode(txnRef.trim()).orElse(null);
+            if (order == null || !"PAY_AT_STORE".equals(order.getPaymentMethod())) {
+                throw new ForbiddenException("Không có quyền xem thông tin đơn hàng này hoặc chữ ký xác nhận không hợp lệ.");
+            }
+            String providedSig = params.get("sig");
+            String expectedSig = HmacUtil.hmacSha256Hex(
+                appProperties.security().invoiceHmacSecret(),
+                "PAY_AT_STORE:" + order.getId() + ":" + order.getOrderCode()
+            );
+            boolean validSig = providedSig != null && !providedSig.isBlank()
+                && HmacUtil.constantTimeEquals(expectedSig, providedSig.trim());
+            boolean ownerOrAdmin = principal != null
+                && (order.getUserId().equals(principal.getId()) || "ADMIN".equalsIgnoreCase(principal.getRole()));
+            if (!validSig && !ownerOrAdmin) {
+                securityAuditService.record(
+                    principal != null ? principal.getId() : null,
+                    "ACCESS_DENIED",
+                    IpUtils.extractClientIp(request),
+                    IpUtils.extractUserAgent(request),
+                    "DENIED",
+                    true,
+                    "Unauthorized PAY_AT_STORE return access attempt for order " + txnRef
+                );
+                throw new ForbiddenException("Không có quyền xem thông tin đơn hàng này hoặc chữ ký xác nhận không hợp lệ.");
             }
             OrderRecordDto orderDto = orderMapperService.toOrderRecordDto(order);
             boolean activeOrder = !"CANCELLED".equals(order.getStatus()) && !"FAILED".equals(order.getStatus());

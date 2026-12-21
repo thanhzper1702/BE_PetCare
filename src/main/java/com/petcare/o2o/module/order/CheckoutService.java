@@ -21,8 +21,8 @@ import com.petcare.o2o.module.catalog.ComboPackage;
 import com.petcare.o2o.module.catalog.PetService;
 import com.petcare.o2o.module.catalog.Product;
 import com.petcare.o2o.module.catalog.ProductRepository;
-import com.petcare.o2o.module.notification.EmailService;
 import com.petcare.o2o.module.notification.NotificationService;
+import com.petcare.o2o.module.notification.OrderConfirmedEvent;
 import com.petcare.o2o.module.order.OrderDtos.BookingLineRequest;
 import com.petcare.o2o.module.order.OrderDtos.CheckoutRequest;
 import com.petcare.o2o.module.order.OrderDtos.CheckoutResponse;
@@ -43,10 +43,16 @@ import java.security.SecureRandom;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
+import java.time.format.DateTimeParseException;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Deque;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.UUID;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -74,7 +80,7 @@ public class CheckoutService {
     private final CareReminderRepository careReminderRepository;
     private final QrTokenService qrTokenService;
     private final VnpayService vnpayService;
-    private final EmailService emailService;
+    private final ApplicationEventPublisher eventPublisher;
     private final NotificationService notificationService;
     private final AppProperties appProperties;
 
@@ -94,7 +100,7 @@ public class CheckoutService {
         CareReminderRepository careReminderRepository,
         QrTokenService qrTokenService,
         VnpayService vnpayService,
-        EmailService emailService,
+        ApplicationEventPublisher eventPublisher,
         NotificationService notificationService,
         AppProperties appProperties
     ) {
@@ -113,7 +119,7 @@ public class CheckoutService {
         this.careReminderRepository = careReminderRepository;
         this.qrTokenService = qrTokenService;
         this.vnpayService = vnpayService;
-        this.emailService = emailService;
+        this.eventPublisher = eventPublisher;
         this.notificationService = notificationService;
         this.appProperties = appProperties;
     }
@@ -182,6 +188,7 @@ public class CheckoutService {
         BigDecimal bookingSubtotal = BigDecimal.ZERO;
         List<Booking> bookingsToSave = new ArrayList<>();
         List<PetService> bookingServices = new ArrayList<>();
+        Map<UUID, Deque<BigDecimal>> bookingsByServiceId = new HashMap<>();
 
         for (BookingLineRequest bReq : bookReqs) {
             Branch branch = branchService.resolveBranch(bReq.branchId());
@@ -190,11 +197,24 @@ public class CheckoutService {
                 throw new BadRequestException("Chi nhánh " + branch.getName() + " hiện chưa cung cấp dịch vụ " + srv.getName());
             }
 
-            LocalTime startTime = LocalTime.parse(bReq.startTime());
-            LocalTime endTime = LocalTime.parse(bReq.endTime());
-            if (bReq.bookingDate().isBefore(LocalDate.now())
-                || (bReq.bookingDate().isEqual(LocalDate.now()) && !startTime.isAfter(LocalTime.now()))) {
+            LocalTime startTime;
+            LocalTime endTime;
+            try {
+                startTime = LocalTime.parse(bReq.startTime());
+                endTime = LocalTime.parse(bReq.endTime());
+            } catch (DateTimeParseException ex) {
+                throw new BadRequestException("Định dạng khung giờ không hợp lệ (dùng HH:mm).");
+            }
+            if (!endTime.isAfter(startTime)) {
+                throw new BadRequestException("Giờ kết thúc phải sau giờ bắt đầu.");
+            }
+            LocalDate today = LocalDate.now();
+            if (bReq.bookingDate().isBefore(today)
+                || (bReq.bookingDate().isEqual(today) && !startTime.isAfter(LocalTime.now()))) {
                 throw new BadRequestException("Không thể đặt khung giờ trong quá khứ.");
+            }
+            if (bReq.bookingDate().isAfter(today.plusDays(SlotGeneratorService.MAX_BOOKING_ADVANCE_DAYS))) {
+                throw new BadRequestException("Chỉ hỗ trợ đặt lịch trước tối đa " + SlotGeneratorService.MAX_BOOKING_ADVANCE_DAYS + " ngày.");
             }
 
             BranchTimeSlot slot = slotGeneratorService.ensureSpecificSlot(branch.getId(), bReq.bookingDate(), startTime, endTime);
@@ -236,10 +256,15 @@ public class CheckoutService {
             bookingServices.add(srv);
 
             bookingSubtotal = bookingSubtotal.add(srv.getPrice());
+            bookingsByServiceId
+                .computeIfAbsent(srv.getId(), ignored -> new ArrayDeque<>())
+                .addLast(srv.getPrice());
         }
 
         // 2. Deduct Product stock immediately & build OrderItem rows
         BigDecimal productSubtotal = BigDecimal.ZERO;
+        BigDecimal comboSavings = BigDecimal.ZERO;
+        BigDecimal regularCrossSellProductSubtotal = BigDecimal.ZERO;
         List<OrderItem> itemsToSave = new ArrayList<>();
 
         for (ProductLineRequest pReq : prodReqs) {
@@ -249,30 +274,63 @@ public class CheckoutService {
                 throw new ConflictException("Sản phẩm \"" + product.getName() + "\" không đủ tồn kho hoặc đã hết suất Flash Sale.");
             }
 
-            UUID comboId = null;
+            ComboPackage matchedCombo = null;
             if (pReq.comboId() != null && !pReq.comboId().isBlank()) {
                 ComboPackage combo = catalogService.resolveCombo(pReq.comboId());
-                comboId = combo.getId();
+                if (combo.getProductId().equals(product.getId())) {
+                    matchedCombo = combo;
+                }
             }
 
             OrderItem item = new OrderItem();
             item.setOrderId(orderId);
             item.setProductId(product.getId());
-            item.setComboId(comboId);
+            item.setComboId(matchedCombo != null ? matchedCombo.getId() : null);
             item.setProductNameSnapshot(product.getName());
             item.setUnitPriceSnapshot(product.getPrice());
             item.setQuantity(pReq.quantity());
             item.setIsCrossSell(Boolean.TRUE.equals(pReq.isCrossSell()) || hasBooking);
             itemsToSave.add(item);
 
-            productSubtotal = productSubtotal.add(product.getPrice().multiply(BigDecimal.valueOf(pReq.quantity())));
+            BigDecimal lineSubtotal = product.getPrice().multiply(BigDecimal.valueOf(pReq.quantity()));
+            productSubtotal = productSubtotal.add(lineSubtotal);
+
+            Deque<BigDecimal> serviceQueue = matchedCombo != null
+                ? bookingsByServiceId.get(matchedCombo.getServiceId())
+                : null;
+
+            if (matchedCombo != null && serviceQueue != null && !serviceQueue.isEmpty()) {
+                int remainingQty = pReq.quantity();
+                BigDecimal standardUnitCrossSell = product.getPrice()
+                    .multiply(CROSS_SELL_RATE)
+                    .setScale(0, RoundingMode.HALF_UP);
+
+                while (remainingQty > 0 && !serviceQueue.isEmpty()) {
+                    BigDecimal srvPrice = serviceQueue.pollFirst();
+                    BigDecimal grossSavings = srvPrice.add(product.getPrice()).subtract(matchedCombo.getComboPrice());
+                    if (grossSavings.compareTo(standardUnitCrossSell) > 0) {
+                        comboSavings = comboSavings.add(grossSavings);
+                    } else {
+                        regularCrossSellProductSubtotal = regularCrossSellProductSubtotal.add(product.getPrice());
+                    }
+                    remainingQty -= 1;
+                }
+                if (remainingQty > 0) {
+                    regularCrossSellProductSubtotal = regularCrossSellProductSubtotal.add(
+                        product.getPrice().multiply(BigDecimal.valueOf(remainingQty))
+                    );
+                }
+            } else {
+                regularCrossSellProductSubtotal = regularCrossSellProductSubtotal.add(lineSubtotal);
+            }
         }
 
-        // 3. Calculate Cross-sell, Shipping, Voucher & Totals
+        // 3. Calculate Combo + Cross-sell, Shipping, Voucher & Totals
         boolean isCrossSellOrder = hasProduct && hasBooking;
-        BigDecimal crossSellDiscount = isCrossSellOrder
-            ? productSubtotal.multiply(CROSS_SELL_RATE).setScale(0, RoundingMode.HALF_UP)
+        BigDecimal regularCrossSellDiscount = isCrossSellOrder
+            ? regularCrossSellProductSubtotal.multiply(CROSS_SELL_RATE).setScale(0, RoundingMode.HALF_UP)
             : BigDecimal.ZERO;
+        BigDecimal crossSellDiscount = comboSavings.add(regularCrossSellDiscount);
 
         BigDecimal subtotal = productSubtotal.add(bookingSubtotal);
 
@@ -408,13 +466,17 @@ public class CheckoutService {
                 bookingsToSave.isEmpty() ? null : bookingsToSave.get(0).getId(),
                 "order_cod_" + orderId
             );
-            emailService.sendOrderConfirmedEmail(orderId);
+            eventPublisher.publishEvent(new OrderConfirmedEvent(orderId));
 
             String returnBase = (appProperties.vnpay() != null && appProperties.vnpay().returnUrl() != null && !appProperties.vnpay().returnUrl().isBlank())
                 ? appProperties.vnpay().returnUrl().split("\\?")[0].replaceAll("/+$", "")
                 : appProperties.feBaseUrl().replaceAll("/+$", "") + "/payment/vnpay-return";
+            String returnSig = HmacUtil.hmacSha256Hex(
+                appProperties.security().invoiceHmacSecret(),
+                "PAY_AT_STORE:" + orderId + ":" + orderCode
+            );
             String returnUrl = returnBase + "?vnp_ResponseCode=00&vnp_TxnRef="
-                + orderCode + "&orderId=" + orderId + "&method=PAY_AT_STORE";
+                + orderCode + "&orderId=" + orderId + "&method=PAY_AT_STORE&sig=" + returnSig;
             return new CheckoutResponse(orderId.toString(), orderCode, order.getTotalAmount(), returnUrl, expiresAt);
         }
 

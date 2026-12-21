@@ -82,11 +82,20 @@ class CatalogAndBranchIntegrationTest {
         JsonNode branches = objectMapper.readTree(branchRes.getResponse().getContentAsString());
         assertThat(branches.get(0).get("code").asText()).isEqualTo("br_q1");
         double prevDist = 0.0;
+        int totalBranchServices = 0;
         for (JsonNode b : branches) {
             double dist = b.get("distanceKm").asDouble();
             assertThat(dist).isGreaterThanOrEqualTo(prevDist);
             prevDist = dist;
+
+            JsonNode srvIds = b.get("servicesAvailable");
+            totalBranchServices += srvIds.size();
+            String joinedIds = srvIds.toString();
+            // V4 migration guarantees srv_cat_groom & srv_puppy_first are mapped to all 4 branches
+            assertThat(joinedIds).contains("860833b5-d2d8-4e63-ad76-ade4ad0ca1df");
+            assertThat(joinedIds).contains("05ff0ad2-99e1-491c-a841-c72db7654f6b");
         }
+        assertThat(totalBranchServices).isEqualTo(30);
 
         LocalDate tomorrow = LocalDate.now().plusDays(1);
         mockMvc.perform(get("/api/branches/br_q1/slots?date=" + tomorrow))

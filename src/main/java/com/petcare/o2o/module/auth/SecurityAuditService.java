@@ -65,6 +65,18 @@ public class SecurityAuditService {
         repository.save(log);
     }
 
+    @Transactional(readOnly = true)
+    public boolean isIpLoginRateLimited(String ipAddress) {
+        if (ipAddress == null || ipAddress.isBlank()) return false;
+        LocalDateTime windowStart = LocalDateTime.now().minusMinutes(15);
+        long recentFailures = repository.countByIpAddressAndActionAndCreatedAtAfter(
+            ipAddress,
+            "LOGIN_FAILED",
+            windowStart
+        );
+        return recentFailures >= 5;
+    }
+
     @Transactional(propagation = Propagation.REQUIRES_NEW)
     public boolean recordLoginFailureAndDetectBruteForce(
         UUID userId,

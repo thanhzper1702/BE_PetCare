@@ -11,7 +11,6 @@ import com.petcare.o2o.module.catalog.PetService;
 import com.petcare.o2o.module.catalog.PetServiceRepository;
 import com.petcare.o2o.module.order.InvoicePdfService;
 import com.petcare.o2o.module.order.Order;
-import com.petcare.o2o.module.order.OrderItemRepository;
 import com.petcare.o2o.module.order.OrderMapperService;
 import com.petcare.o2o.module.order.OrderRepository;
 import jakarta.mail.internet.MimeMessage;
@@ -33,6 +32,8 @@ import org.springframework.mail.javamail.MimeMessageHelper;
 import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.event.TransactionPhase;
+import org.springframework.transaction.event.TransactionalEventListener;
 
 @Service
 public class EmailService {
@@ -43,7 +44,6 @@ public class EmailService {
     private static final String QR_CONTENT_ID = "qrCheckin";
 
     private final OrderRepository orderRepository;
-    private final OrderItemRepository orderItemRepository;
     private final BookingRepository bookingRepository;
     private final BranchRepository branchRepository;
     private final PetServiceRepository petServiceRepository;
@@ -57,7 +57,6 @@ public class EmailService {
 
     public EmailService(
         OrderRepository orderRepository,
-        OrderItemRepository orderItemRepository,
         BookingRepository bookingRepository,
         BranchRepository branchRepository,
         PetServiceRepository petServiceRepository,
@@ -70,7 +69,6 @@ public class EmailService {
         @Value("${spring.mail.username:}") String mailUsername
     ) {
         this.orderRepository = orderRepository;
-        this.orderItemRepository = orderItemRepository;
         this.bookingRepository = bookingRepository;
         this.branchRepository = branchRepository;
         this.petServiceRepository = petServiceRepository;
@@ -170,6 +168,14 @@ public class EmailService {
             qrPngBytes,
             pdfBytes
         );
+    }
+
+    @Async
+    @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT)
+    public void onOrderConfirmed(OrderConfirmedEvent event) {
+        if (event != null && event.orderId() != null) {
+            sendOrderConfirmedEmail(event.orderId());
+        }
     }
 
     @Async

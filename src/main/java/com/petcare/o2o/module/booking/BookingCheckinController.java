@@ -2,6 +2,7 @@ package com.petcare.o2o.module.booking;
 
 import com.petcare.o2o.common.exception.BadRequestException;
 import com.petcare.o2o.common.exception.ConflictException;
+import com.petcare.o2o.common.exception.ForbiddenException;
 import com.petcare.o2o.common.exception.ResourceNotFoundException;
 import com.petcare.o2o.common.security.UserPrincipal;
 import com.petcare.o2o.common.util.IpUtils;
@@ -39,6 +40,7 @@ import org.springframework.web.bind.annotation.RestController;
 public class BookingCheckinController {
 
     private static final DateTimeFormatter CHECKIN_TIME_FMT = DateTimeFormatter.ofPattern("HH:mm dd/MM/yyyy");
+    private static final DateTimeFormatter DATE_VN = DateTimeFormatter.ofPattern("dd/MM/yyyy");
 
     private final BookingRepository bookingRepository;
     private final OrderRepository orderRepository;
@@ -100,6 +102,39 @@ public class BookingCheckinController {
             throw new BadRequestException("Chữ ký QR không hợp lệ hoặc đã bị giả mạo");
         }
 
+        if ("STAFF".equalsIgnoreCase(staff.getRole())) {
+            if (staff.getBranchId() == null) {
+                securityAuditService.record(
+                    staff.getId(),
+                    "QR_CHECKIN",
+                    ip,
+                    ua,
+                    "FAILED",
+                    true,
+                    "Staff account has no assigned branch for booking " + booking.getId()
+                );
+                throw new ForbiddenException("Tài khoản nhân viên chưa được gán chi nhánh để thực hiện check-in.");
+            }
+            if (!staff.getBranchId().equals(booking.getBranchId())) {
+                securityAuditService.record(
+                    staff.getId(),
+                    "QR_CHECKIN",
+                    ip,
+                    ua,
+                    "FAILED",
+                    true,
+                    "Staff branch mismatch: staffBranch=" + staff.getBranchId() + ", bookingBranch=" + booking.getBranchId()
+                );
+                throw new ForbiddenException(
+                    "Lịch hẹn này thuộc chi nhánh " + branch.getName() + ", bạn chỉ được phép check-in cho chi nhánh mình phụ trách."
+                );
+            }
+        } else if (staff.getBranchId() != null && !staff.getBranchId().equals(booking.getBranchId())) {
+            throw new ForbiddenException(
+                "Lịch hẹn này thuộc chi nhánh " + branch.getName() + ", không khớp với chi nhánh được phân công."
+            );
+        }
+
         if ("CHECKED_IN".equals(booking.getStatus())) {
             String formattedTime = booking.getCheckedInAt() != null
                 ? booking.getCheckedInAt().format(CHECKIN_TIME_FMT)
@@ -111,6 +146,18 @@ public class BookingCheckinController {
             || ("PROCESSING".equals(order.getStatus()) && "PAY_AT_STORE".equals(order.getPaymentMethod()));
         if (!orderReadyForCheckin || !"CONFIRMED".equals(booking.getStatus())) {
             throw new BadRequestException("Lịch hẹn chưa hoàn tất thanh toán hoặc đã bị hủy");
+        }
+
+        LocalDate today = LocalDate.now();
+        if (booking.getBookingDate().isBefore(today)) {
+            throw new BadRequestException(
+                "Lịch hẹn ngày " + booking.getBookingDate().format(DATE_VN) + " đã quá hạn, không thể check-in."
+            );
+        }
+        if (booking.getBookingDate().isAfter(today)) {
+            throw new BadRequestException(
+                "Chưa đến ngày hẹn (" + booking.getBookingDate().format(DATE_VN) + "), chỉ được phép check-in đúng ngày hẹn."
+            );
         }
 
         booking.checkIn(staff.getId());

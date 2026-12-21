@@ -93,12 +93,12 @@ public final class AdminDtos {
 
     public record AnalyticsKpisDto(
         BigDecimal totalRevenue,
-        int revenueGrowthPct,
+        double revenueGrowthPct,
         String revenueGrowthLabel,
         int totalOrders,
         int completedOrders,
-        int crossSellRatePct,
-        int crossSellAovLiftPct,
+        double crossSellRatePct,
+        double crossSellAovLiftPct,
         int avgUtilizationPct,
         BigDecimal avgClv
     ) {}
@@ -115,12 +115,14 @@ public final class AdminDtos {
         String label,
         BigDecimal revenue,
         int orders,
-        int crossSellOrders
+        int crossSellOrders,
+        BigDecimal avgOrderValue
     ) {}
 
     public record UtmAttributionItemDto(
         String utmSource,
         String label,
+        int visits,
         int orders,
         BigDecimal revenue,
         double conversionRate
@@ -145,7 +147,8 @@ public final class AdminDtos {
         String segment,
         String label,
         int orders,
-        int sharePct,
+        BigDecimal revenue,
+        double sharePct,
         BigDecimal avgOrderValue
     ) {}
 
@@ -153,7 +156,8 @@ public final class AdminDtos {
         String tier,
         int customers,
         BigDecimal avgClv,
-        int revenueSharePct
+        BigDecimal totalRevenue,
+        double revenueSharePct
     ) {}
 
     public record TopPerformerItemDto(
@@ -161,14 +165,16 @@ public final class AdminDtos {
         String name,
         int units,
         BigDecimal revenue,
-        int sharePct
+        double sharePct
     ) {}
 
     public record SafetyMonthlyPointDto(
+        String monthKey,
         String label,
         int failedPayments,
         int cancelledOrders,
-        int suspiciousClicks
+        int suspiciousClicks,
+        int authAlerts
     ) {}
 
     public record SafetyAlertItemDto(
@@ -202,5 +208,24 @@ public final class AdminDtos {
         List<TopPerformerItemDto> topProducts,
         List<TopPerformerItemDto> topServices,
         OperationalSafetyDto safety
+    ) {}
+
+    public record AdminTrackingEventDto(
+        String eventId,
+        String eventName,
+        LocalDateTime timestamp,
+        String sessionId,
+        String userId,
+        String pagePath,
+        String entityType,
+        String entityId,
+        String orderId,
+        BigDecimal value,
+        String utmSource,
+        String utmMedium,
+        String utmCampaign,
+        String refCode,
+        String deviceType,
+        boolean isSuspicious
     ) {}
 }

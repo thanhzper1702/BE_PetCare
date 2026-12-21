@@ -59,7 +59,8 @@ public final class BranchDtos {
         String endTime,
         int capacity,
         int bookedCount,
-        boolean available
+        boolean available,
+        boolean isPast
     ) {
         public static TimeSlotDto from(BranchTimeSlot slot, boolean notInPast) {
             boolean avail = slot.hasAvailableSpot() && notInPast;
@@ -69,7 +70,8 @@ public final class BranchDtos {
                 slot.getEndTime().format(HH_MM),
                 slot.getMaxCapacity(),
                 slot.getBookedCount(),
-                avail
+                avail,
+                !notInPast
             );
         }
     }

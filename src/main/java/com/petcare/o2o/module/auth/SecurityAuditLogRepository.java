@@ -11,5 +11,7 @@ public interface SecurityAuditLogRepository extends JpaRepository<SecurityAuditL
 
     Page<SecurityAuditLog> findByIsAnomalousTrueOrderByCreatedAtDesc(Pageable pageable);
 
+    java.util.List<SecurityAuditLog> findByIsAnomalousTrueOrderByCreatedAtDesc();
+
     Page<SecurityAuditLog> findAllByOrderByCreatedAtDesc(Pageable pageable);
 }

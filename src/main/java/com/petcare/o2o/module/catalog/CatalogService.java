@@ -55,6 +55,7 @@ public class CatalogService {
         String petType,
         BigDecimal minPrice,
         BigDecimal maxPrice,
+        Boolean isFlashSale,
         String sortBy,
         int page,
         int pageSize
@@ -84,6 +85,9 @@ public class CatalogService {
             }
             if (maxPrice != null) {
                 predicates.add(cb.lessThanOrEqualTo(root.get("price"), maxPrice));
+            }
+            if (Boolean.TRUE.equals(isFlashSale)) {
+                predicates.add(cb.isTrue(root.get("isFlashSale")));
             }
             return cb.and(predicates.toArray(Predicate[]::new));
         };

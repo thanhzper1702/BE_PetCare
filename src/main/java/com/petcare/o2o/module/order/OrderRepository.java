@@ -1,6 +1,7 @@
 package com.petcare.o2o.module.order;
 
 import java.time.LocalDateTime;
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -66,4 +67,18 @@ public interface OrderRepository extends JpaRepository<Order, UUID> {
         WHERE o.id = :id AND o.status = 'PENDING_PAYMENT'
         """)
     int markOrderFailedIfPending(@Param("id") UUID id, @Param("reason") String reason);
+
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query("""
+        UPDATE Order o
+        SET o.status = :nextStatus,
+            o.cancelReason = :reason
+        WHERE o.id = :id AND o.status IN :allowedStatuses
+        """)
+    int transitionOrderStatusIfIn(
+        @Param("id") UUID id,
+        @Param("allowedStatuses") Collection<String> allowedStatuses,
+        @Param("nextStatus") String nextStatus,
+        @Param("reason") String reason
+    );
 }

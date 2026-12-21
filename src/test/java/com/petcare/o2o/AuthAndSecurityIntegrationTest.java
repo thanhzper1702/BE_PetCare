@@ -151,6 +151,15 @@ class AuthAndSecurityIntegrationTest {
                 .andExpect(status().isUnauthorized());
         }
 
+        // 6th attempt within 15 minutes from same IP is blocked with 429 Too Many Requests
+        mockMvc.perform(post("/api/auth/login")
+                .header("X-Forwarded-For", bruteIp)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                    {"email": "minhanh@petcare.vn", "password": "password123"}
+                    """))
+            .andExpect(status().isTooManyRequests());
+
         String adminToken = loginAndGetToken("admin@petcare.vn", "password123");
         MvcResult auditRes = mockMvc.perform(get("/api/admin/audit-logs?anomalousOnly=true&page=1&pageSize=20")
                 .header("Authorization", "Bearer " + adminToken))

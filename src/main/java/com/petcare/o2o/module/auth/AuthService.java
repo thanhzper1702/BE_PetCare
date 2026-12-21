@@ -3,6 +3,7 @@ package com.petcare.o2o.module.auth;
 import com.petcare.o2o.common.exception.BadRequestException;
 import com.petcare.o2o.common.exception.ConflictException;
 import com.petcare.o2o.common.exception.ResourceNotFoundException;
+import com.petcare.o2o.common.exception.TooManyRequestsException;
 import com.petcare.o2o.common.exception.UnauthorizedException;
 import com.petcare.o2o.common.security.JwtTokenProvider;
 import com.petcare.o2o.common.security.UserPrincipal;
@@ -43,11 +44,26 @@ public class AuthService {
         this.securityAuditService = securityAuditService;
     }
 
-    @Transactional(noRollbackFor = { BadRequestException.class, UnauthorizedException.class })
+    @Transactional(noRollbackFor = { BadRequestException.class, UnauthorizedException.class, TooManyRequestsException.class })
     public AuthResponse login(LoginRequest req, HttpServletRequest httpReq) {
         String ip = IpUtils.extractClientIp(httpReq);
         String ua = IpUtils.extractUserAgent(httpReq);
         String email = req.email().trim().toLowerCase(Locale.ROOT);
+
+        if (securityAuditService.isIpLoginRateLimited(ip)) {
+            securityAuditService.record(
+                null,
+                "LOGIN_RATE_LIMITED",
+                ip,
+                ua,
+                "BLOCKED",
+                true,
+                "Tạm khóa 15 phút do vượt ngưỡng 5 lần đăng nhập sai (email: " + email + ")"
+            );
+            throw new TooManyRequestsException(
+                "Bạn đã đăng nhập sai quá 5 lần. Vui lòng thử lại sau 15 phút."
+            );
+        }
 
         User user = userRepository.findByEmailIgnoreCase(email).orElse(null);
         if (user == null || !user.verifyPassword(req.password(), passwordEncoder)) {
