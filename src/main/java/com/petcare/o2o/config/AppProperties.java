@@ -12,7 +12,8 @@ public record AppProperties(
     String feBaseUrl,
     Booking booking,
     Vnpay vnpay,
-    Mail mail
+    Mail mail,
+    R2 r2
 ) {
     public record Jwt(String secret, long expirationMs) {}
 
@@ -25,4 +26,15 @@ public record AppProperties(
     public record Vnpay(String tmnCode, String hashSecret, String payUrl, String returnUrl) {}
 
     public record Mail(String brevoApiKey, String brevoApiUrl, String senderEmail, String senderName) {}
+
+    public record R2(
+        String accountId,
+        String endpoint,
+        String accessKeyId,
+        String secretAccessKey,
+        String bucketName,
+        String publicBaseUrl,
+        long presignExpirationSeconds,
+        long maxFileSizeBytes
+    ) {}
 }

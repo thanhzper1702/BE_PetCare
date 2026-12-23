@@ -97,7 +97,8 @@ class BrevoEmailDeliveryTest {
             "https://fe-pet-care.vercel.app",
             new AppProperties.Booking(5, 30000L),
             new AppProperties.Vnpay("TMN", "SECRET", "https://sandbox.vnpayment.vn", "http://localhost:5173"),
-            new AppProperties.Mail(apiKey, mockBrevoUrl, senderEmail, senderName)
+            new AppProperties.Mail(apiKey, mockBrevoUrl, senderEmail, senderName),
+            new AppProperties.R2("", "", "", "", "", "", 300L, 5242880L)
         );
     }
 

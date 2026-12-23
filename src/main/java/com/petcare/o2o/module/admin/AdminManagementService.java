@@ -23,6 +23,7 @@ import com.petcare.o2o.module.catalog.PetService;
 import com.petcare.o2o.module.catalog.PetServiceRepository;
 import com.petcare.o2o.module.catalog.Product;
 import com.petcare.o2o.module.catalog.ProductRepository;
+import com.petcare.o2o.module.media.R2StorageService;
 import com.petcare.o2o.module.notification.NotificationService;
 import com.petcare.o2o.module.notification.OrderConfirmedEvent;
 import com.petcare.o2o.module.order.Order;
@@ -102,6 +103,7 @@ public class AdminManagementService {
     private final TrackingEventRepository trackingEventRepository;
     private final ReviewRepository reviewRepository;
     private final NotificationService notificationService;
+    private final R2StorageService r2StorageService;
     private final ApplicationEventPublisher eventPublisher;
     private final AppProperties appProperties;
 
@@ -122,6 +124,7 @@ public class AdminManagementService {
         TrackingEventRepository trackingEventRepository,
         ReviewRepository reviewRepository,
         NotificationService notificationService,
+        R2StorageService r2StorageService,
         ApplicationEventPublisher eventPublisher,
         AppProperties appProperties
     ) {
@@ -141,6 +144,7 @@ public class AdminManagementService {
         this.trackingEventRepository = trackingEventRepository;
         this.reviewRepository = reviewRepository;
         this.notificationService = notificationService;
+        this.r2StorageService = r2StorageService;
         this.eventPublisher = eventPublisher;
         this.appProperties = appProperties;
     }
@@ -347,7 +351,13 @@ public class AdminManagementService {
         p.setRatingAvg(new BigDecimal("5.0"));
         p.setReviewCount(0);
         p.setFlashSaleSold(0);
-        applyProductFields(p, req);
+        String resolvedImage = r2StorageService.validateAndVerifyImageReference(
+            req.imageObjectKey(),
+            req.imageUrl(),
+            "products",
+            "/images/prod-kibble-dog.webp"
+        );
+        applyProductFields(p, req, resolvedImage);
         return ProductDto.from(productRepository.save(p), List.of());
     }
 
@@ -359,9 +369,20 @@ public class AdminManagementService {
         if (!p.getSku().equalsIgnoreCase(req.sku().trim()) && productRepository.existsBySkuIgnoreCase(req.sku().trim())) {
             throw new ConflictException("Mã SKU " + req.sku().trim() + " đã tồn tại.");
         }
+        String previousImage = p.getImageUrl();
+        String resolvedImage = r2StorageService.validateAndVerifyImageReference(
+            req.imageObjectKey(),
+            req.imageUrl(),
+            "products",
+            previousImage != null && !previousImage.isBlank() ? previousImage : "/images/prod-kibble-dog.webp"
+        );
         p.setSlug(uniqueProductSlug(req.name(), p.getId()));
-        applyProductFields(p, req);
-        return ProductDto.from(productRepository.save(p), List.of());
+        applyProductFields(p, req, resolvedImage);
+        Product saved = productRepository.saveAndFlush(p);
+        if (R2StorageService.isR2ObjectKey(previousImage) && !previousImage.equals(saved.getImageUrl())) {
+            r2StorageService.deleteObjectQuietly(previousImage);
+        }
+        return ProductDto.from(saved, List.of());
     }
 
     @Transactional
@@ -396,7 +417,10 @@ public class AdminManagementService {
             || reviewRepository.existsByProductId(productId)) {
             throw new ConflictException("Không thể xóa sản phẩm đã phát sinh đơn hàng, đánh giá hoặc nằm trong Combo.");
         }
+        String previousImage = p.getImageUrl();
         productRepository.delete(p);
+        productRepository.flush();
+        r2StorageService.deleteObjectQuietly(previousImage);
     }
 
     @Transactional
@@ -408,7 +432,13 @@ public class AdminManagementService {
         s.setSlug(uniqueServiceSlug(req.name(), null));
         s.setRatingAvg(new BigDecimal("5.0"));
         s.setReviewCount(0);
-        applyServiceFields(s, req, false);
+        String resolvedImage = r2StorageService.validateAndVerifyImageReference(
+            req.imageObjectKey(),
+            req.imageUrl(),
+            "services",
+            "/images/srv-grooming-korean.webp"
+        );
+        applyServiceFields(s, req, false, resolvedImage);
         PetService saved = petServiceRepository.save(s);
         syncServiceBranches(saved, req.branchIds());
         return PetServiceDto.from(saved, List.of());
@@ -419,10 +449,20 @@ public class AdminManagementService {
         validateServiceReq(req);
         PetService s = petServiceRepository.findById(serviceId)
             .orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy dịch vụ."));
+        String previousImage = s.getImageUrl();
+        String resolvedImage = r2StorageService.validateAndVerifyImageReference(
+            req.imageObjectKey(),
+            req.imageUrl(),
+            "services",
+            previousImage != null && !previousImage.isBlank() ? previousImage : "/images/srv-grooming-korean.webp"
+        );
         s.setSlug(uniqueServiceSlug(req.name(), s.getId()));
-        applyServiceFields(s, req, true);
-        PetService saved = petServiceRepository.save(s);
+        applyServiceFields(s, req, true, resolvedImage);
+        PetService saved = petServiceRepository.saveAndFlush(s);
         syncServiceBranches(saved, req.branchIds());
+        if (R2StorageService.isR2ObjectKey(previousImage) && !previousImage.equals(saved.getImageUrl())) {
+            r2StorageService.deleteObjectQuietly(previousImage);
+        }
         return PetServiceDto.from(saved, List.of());
     }
 
@@ -436,12 +476,15 @@ public class AdminManagementService {
             || reviewRepository.existsByServiceId(serviceId)) {
             throw new ConflictException("Không thể xóa dịch vụ đã phát sinh lịch hẹn, đánh giá hoặc đang gắn với Combo.");
         }
+        String previousImage = s.getImageUrl();
         for (Branch b : branchRepository.findAll()) {
             if (b.getServicesAvailable().removeIf(item -> item.getId().equals(serviceId))) {
                 branchRepository.save(b);
             }
         }
         petServiceRepository.delete(s);
+        petServiceRepository.flush();
+        r2StorageService.deleteObjectQuietly(previousImage);
     }
 
     @Transactional(readOnly = true)
@@ -548,7 +591,7 @@ public class AdminManagementService {
         }
     }
 
-    private void applyProductFields(Product p, ProductUpsertRequest req) {
+    private void applyProductFields(Product p, ProductUpsertRequest req, String resolvedImage) {
         p.setSku(req.sku().trim().toUpperCase(Locale.ROOT));
         p.setName(req.name().trim());
         p.setBrand(req.brand() != null && !req.brand().isBlank() ? req.brand().trim() : "PetCare");
@@ -557,7 +600,7 @@ public class AdminManagementService {
         p.setPrice(req.price());
         p.setOriginalPrice(req.originalPrice());
         p.setStockQty(req.stock());
-        p.setImageUrl(req.imageUrl() != null && !req.imageUrl().isBlank() ? req.imageUrl().trim() : "/images/prod-kibble-dog.webp");
+        p.setImageUrl(resolvedImage);
         p.setShortDescription(req.shortDescription() != null && !req.shortDescription().isBlank()
             ? req.shortDescription().trim()
             : req.name().trim());
@@ -591,14 +634,14 @@ public class AdminManagementService {
         }
     }
 
-    private void applyServiceFields(PetService s, ServiceUpsertRequest req, boolean isUpdate) {
+    private void applyServiceFields(PetService s, ServiceUpsertRequest req, boolean isUpdate, String resolvedImage) {
         s.setName(req.name().trim());
         s.setCategory(req.category() != null && !req.category().isBlank() ? req.category().trim().toUpperCase(Locale.ROOT) : "SPA");
         s.setPetType(req.petType() != null && !req.petType().isBlank() ? req.petType().trim().toUpperCase(Locale.ROOT) : "ALL");
         s.setDurationMinutes(req.durationMinutes() != null && req.durationMinutes() >= 15 ? req.durationMinutes() : 60);
         s.setPrice(req.price());
         s.setOriginalPrice(req.originalPrice());
-        s.setImageUrl(req.imageUrl() != null && !req.imageUrl().isBlank() ? req.imageUrl().trim() : "/images/srv-grooming-korean.webp");
+        s.setImageUrl(resolvedImage);
         s.setShortDescription(req.shortDescription() != null && !req.shortDescription().isBlank()
             ? req.shortDescription().trim()
             : req.name().trim());

@@ -35,3 +35,12 @@ app:
     brevo-api-url: https://api.brevo.com/v3/smtp/email
     sender-email: ""
     sender-name: PetCare O2O
+  r2:
+    account-id: ""
+    endpoint: ""
+    access-key-id: ""
+    secret-access-key: ""
+    bucket-name: ""
+    public-base-url: ""
+    presign-expiration-seconds: 300
+    max-file-size-bytes: 5242880

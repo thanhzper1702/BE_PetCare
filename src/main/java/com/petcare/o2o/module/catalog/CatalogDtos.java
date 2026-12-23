@@ -1,5 +1,6 @@
 package com.petcare.o2o.module.catalog;
 
+import com.petcare.o2o.module.media.R2StorageService;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.List;
@@ -32,6 +33,7 @@ public final class CatalogDtos {
         BigDecimal originalPrice,
         int stock,
         String imageUrl,
+        String imageObjectKey,
         BigDecimal ratingAvg,
         int reviewCount,
         boolean isFlashSale,
@@ -55,6 +57,7 @@ public final class CatalogDtos {
                 p.getOriginalPrice(),
                 p.getStockQty(),
                 p.getImageUrl(),
+                R2StorageService.extractObjectKey(p.getImageUrl()),
                 p.getRatingAvg(),
                 p.getReviewCount(),
                 Boolean.TRUE.equals(p.getIsFlashSale()),
@@ -78,6 +81,7 @@ public final class CatalogDtos {
         BigDecimal price,
         BigDecimal originalPrice,
         String imageUrl,
+        String imageObjectKey,
         BigDecimal ratingAvg,
         int reviewCount,
         Integer reminderCycleDays,
@@ -101,6 +105,7 @@ public final class CatalogDtos {
                 s.getPrice(),
                 s.getOriginalPrice(),
                 s.getImageUrl(),
+                R2StorageService.extractObjectKey(s.getImageUrl()),
                 s.getRatingAvg(),
                 s.getReviewCount(),
                 s.getReminderCycleDays(),

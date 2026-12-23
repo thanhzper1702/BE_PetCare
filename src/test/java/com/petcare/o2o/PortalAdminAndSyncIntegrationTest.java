@@ -907,4 +907,105 @@ class PortalAdminAndSyncIntegrationTest {
                 .header("Authorization", "Bearer " + customerToken))
             .andExpect(status().isMethodNotAllowed());
     }
+
+    @Test
+    void adminMediaRbacAndProductObjectKeyPersistenceWork() throws Exception {
+        String customerToken = login("minhanh@petcare.vn", "password123");
+        String adminToken = login("admin@petcare.vn", "password123");
+
+        String presignBody = """
+            {
+              "fileName": "hat-royal-canin.webp",
+              "contentType": "image/webp",
+              "fileSize": 102400,
+              "folder": "products"
+            }
+            """;
+
+        // 1. Unauthenticated -> 401; Customer -> 403
+        mockMvc.perform(post("/api/admin/media/presign")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(presignBody))
+            .andExpect(status().isUnauthorized());
+
+        mockMvc.perform(post("/api/admin/media/presign")
+                .header("Authorization", "Bearer " + customerToken)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(presignBody))
+            .andExpect(status().isForbidden());
+
+        // 2. Admin can read R2 config and gets 503 on presign when R2 credentials are empty in test profile
+        mockMvc.perform(get("/api/admin/media/config")
+                .header("Authorization", "Bearer " + adminToken))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.r2Enabled").value(false))
+            .andExpect(jsonPath("$.maxFileSizeBytes").value(5242880));
+
+        mockMvc.perform(post("/api/admin/media/presign")
+                .header("Authorization", "Bearer " + adminToken)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(presignBody))
+            .andExpect(status().isServiceUnavailable());
+
+        // 3. Admin creates product with Cloudflare R2 Object Key -> stored in DB & returned on public GET /api/products/{slug}
+        String r2Key = "products/2026/12/a1b2c3d4e5f6-hat-r2-test.webp";
+        MvcResult createdRes = mockMvc.perform(post("/api/admin/products")
+                .header("Authorization", "Bearer " + adminToken)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                    {
+                      "sku": "PC-R2-%d",
+                      "name": "Hạt dinh dưỡng R2 Test",
+                      "brand": "PetCare R2",
+                      "category": "FOOD",
+                      "petType": "DOG",
+                      "price": 245000,
+                      "originalPrice": 290000,
+                      "stock": 15,
+                      "imageUrl": "%s",
+                      "imageObjectKey": "%s",
+                      "shortDescription": "Sản phẩm test ảnh Cloudflare R2",
+                      "description": "Lưu Object Key trong PostgreSQL và ghép Public Domain ở Frontend",
+                      "isFlashSale": false
+                    }
+                    """.formatted(System.nanoTime(), r2Key, r2Key)))
+            .andExpect(status().isCreated())
+            .andExpect(jsonPath("$.imageUrl").value(r2Key))
+            .andExpect(jsonPath("$.imageObjectKey").value(r2Key))
+            .andReturn();
+
+        JsonNode createdJson = objectMapper.readTree(createdRes.getResponse().getContentAsString());
+        String productId = createdJson.get("id").asText();
+        String productSlug = createdJson.get("slug").asText();
+
+        mockMvc.perform(get("/api/products/" + productSlug))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.imageUrl").value(r2Key))
+            .andExpect(jsonPath("$.imageObjectKey").value(r2Key));
+
+        // 4. Rejects wrong-folder or traversal Object Key on product upsert
+        mockMvc.perform(post("/api/admin/products")
+                .header("Authorization", "Bearer " + adminToken)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                    {
+                      "sku": "PC-R2-BAD-%d",
+                      "name": "Sản phẩm Key sai thư mục",
+                      "brand": "PetCare",
+                      "category": "FOOD",
+                      "petType": "DOG",
+                      "price": 150000,
+                      "stock": 5,
+                      "imageObjectKey": "services/2026/12/a1b2c3d4e5f6-wrong.webp",
+                      "shortDescription": "Test sai folder",
+                      "description": "Test chặn object key sai thư mục",
+                      "isFlashSale": false
+                    }
+                    """.formatted(System.nanoTime())))
+            .andExpect(status().isBadRequest());
+
+        mockMvc.perform(delete("/api/admin/products/" + productId)
+                .header("Authorization", "Bearer " + adminToken))
+            .andExpect(status().isNoContent());
+    }
 }
