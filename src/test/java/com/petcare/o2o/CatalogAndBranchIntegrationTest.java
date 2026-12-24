@@ -8,7 +8,10 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.petcare.o2o.module.branch.BranchService;
+import com.petcare.o2o.module.catalog.PetService;
 import java.time.LocalDate;
+import java.time.LocalTime;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
@@ -144,5 +147,74 @@ class CatalogAndBranchIntegrationTest {
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.valid").value(false))
             .andExpect(jsonPath("$.discountAmount").value(0));
+    }
+
+    @Test
+    void vietnameseAccentInsensitiveProductSearchMatchesWithAndWithoutDiacritics() throws Exception {
+        MvcResult unaccentedRes = mockMvc.perform(get("/api/products")
+                .param("search", "sua tam")
+                .param("page", "1")
+                .param("pageSize", "20"))
+            .andExpect(status().isOk())
+            .andReturn();
+        MvcResult accentedRes = mockMvc.perform(get("/api/products")
+                .param("search", "sữa tắm")
+                .param("page", "1")
+                .param("pageSize", "20"))
+            .andExpect(status().isOk())
+            .andReturn();
+
+        JsonNode unaccentedJson = objectMapper.readTree(unaccentedRes.getResponse().getContentAsString());
+        JsonNode accentedJson = objectMapper.readTree(accentedRes.getResponse().getContentAsString());
+
+        assertThat(unaccentedJson.get("total").asInt()).isGreaterThan(0);
+        assertThat(unaccentedJson.get("total").asInt()).isEqualTo(accentedJson.get("total").asInt());
+        assertThat(unaccentedRes.getResponse().getContentAsString())
+            .contains("Sữa tắm Thảo dược SOS");
+
+        // Also verifies đ/Đ -> d normalization
+        MvcResult toyRes = mockMvc.perform(get("/api/products")
+                .param("search", "do choi")
+                .param("page", "1")
+                .param("pageSize", "20"))
+            .andExpect(status().isOk())
+            .andReturn();
+        assertThat(objectMapper.readTree(toyRes.getResponse().getContentAsString()).get("total").asInt())
+            .isGreaterThan(0);
+    }
+
+    @Test
+    void slotsReflectServiceDurationAndClosingTimeRules() throws Exception {
+        LocalDate tomorrow = LocalDate.now().plusDays(1);
+
+        // 75-minute cat grooming: 08:30 check-in -> estimatedEndTime = 09:45
+        mockMvc.perform(get("/api/branches/br_q1/slots")
+                .param("serviceId", "srv_cat_groom")
+                .param("date", tomorrow.toString()))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$[0].startTime").value("08:30"))
+            .andExpect(jsonPath("$[0].estimatedEndTime").value("09:45"))
+            .andExpect(jsonPath("$[0].exceedsClosingTime").value(false));
+
+        // 1440-minute VIP Hotel: overnight stay keeps all check-in slots open with null same-day estimatedEndTime
+        mockMvc.perform(get("/api/branches/br_pn/slots")
+                .param("serviceId", "srv_hotel_vip")
+                .param("date", tomorrow.toString()))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$[0].available").value(true))
+            .andExpect(jsonPath("$[0].exceedsClosingTime").value(false))
+            .andExpect(jsonPath("$[0].estimatedEndTime").isEmpty());
+
+        // Closing-time helper blocks services that cannot finish before branch closes
+        PetService catSpa75 = new PetService();
+        catSpa75.setCategory("SPA");
+        catSpa75.setDurationMinutes(75);
+        assertThat(BranchService.fitsBeforeClosing(LocalTime.of(20, 0), catSpa75, "08:00 - 21:00 (T2 - CN)")).isFalse();
+        assertThat(BranchService.fitsBeforeClosing(LocalTime.of(19, 0), catSpa75, "08:00 - 21:00 (T2 - CN)")).isTrue();
+
+        PetService hotelVip = new PetService();
+        hotelVip.setCategory("HOTEL");
+        hotelVip.setDurationMinutes(1440);
+        assertThat(BranchService.fitsBeforeClosing(LocalTime.of(20, 0), hotelVip, "08:00 - 21:00 (T2 - CN)")).isTrue();
     }
 }

@@ -2,6 +2,7 @@ package com.petcare.o2o.module.catalog;
 
 import com.petcare.o2o.common.dto.PaginatedResponse;
 import com.petcare.o2o.common.exception.ResourceNotFoundException;
+import com.petcare.o2o.common.util.VietnameseTextUtil;
 import com.petcare.o2o.module.auth.User;
 import com.petcare.o2o.module.auth.UserRepository;
 import com.petcare.o2o.module.catalog.CatalogDtos.ComboPackageDto;
@@ -63,16 +64,10 @@ public class CatalogService {
         int safePage = Math.max(1, page);
         int safeSize = Math.min(200, Math.max(1, pageSize));
 
+        String normalizedSearch = VietnameseTextUtil.normalizeForSearch(search);
+
         Specification<Product> spec = (root, query, cb) -> {
             List<Predicate> predicates = new ArrayList<>();
-            if (search != null && !search.isBlank()) {
-                String pattern = "%" + search.trim().toLowerCase(Locale.ROOT) + "%";
-                predicates.add(cb.or(
-                    cb.like(cb.lower(root.get("name")), pattern),
-                    cb.like(cb.lower(root.get("brand")), pattern),
-                    cb.like(cb.lower(root.get("shortDescription")), pattern)
-                ));
-            }
             if (category != null && !category.isBlank() && !"ALL".equalsIgnoreCase(category)) {
                 predicates.add(cb.equal(root.get("category"), category.trim().toUpperCase(Locale.ROOT)));
             }
@@ -99,17 +94,49 @@ public class CatalogService {
             default -> Sort.by(Sort.Direction.ASC, "code");
         };
 
-        Page<Product> result = productRepository.findAll(spec, PageRequest.of(safePage - 1, safeSize, sort));
-        List<ProductDto> items = result.getContent().stream()
-            .map(p -> ProductDto.from(p, null))
+        if (normalizedSearch.isEmpty()) {
+            Page<Product> result = productRepository.findAll(spec, PageRequest.of(safePage - 1, safeSize, sort));
+            List<ProductDto> items = result.getContent().stream()
+                .map(p -> ProductDto.from(p, null))
+                .toList();
+
+            return new PaginatedResponse<>(
+                items,
+                result.getTotalElements(),
+                safePage,
+                safeSize,
+                Math.max(1, result.getTotalPages())
+            );
+        }
+
+        List<Product> filtered = productRepository.findAll(spec, sort).stream()
+            .filter(p -> {
+                String searchable = String.join(
+                    " ",
+                    p.getName() != null ? p.getName() : "",
+                    p.getBrand() != null ? p.getBrand() : "",
+                    p.getShortDescription() != null ? p.getShortDescription() : "",
+                    p.getSku() != null ? p.getSku() : "",
+                    p.getSlug() != null ? p.getSlug().replace('-', ' ') : ""
+                );
+                return VietnameseTextUtil.matchesAccentInsensitive(searchable, normalizedSearch);
+            })
             .toList();
 
+        int total = filtered.size();
+        int fromIdx = Math.min((safePage - 1) * safeSize, total);
+        int toIdx = Math.min(fromIdx + safeSize, total);
+        List<ProductDto> pageItems = filtered.subList(fromIdx, toIdx).stream()
+            .map(p -> ProductDto.from(p, null))
+            .toList();
+        int totalPages = Math.max(1, (int) Math.ceil((double) total / safeSize));
+
         return new PaginatedResponse<>(
-            items,
-            result.getTotalElements(),
+            pageItems,
+            total,
             safePage,
             safeSize,
-            Math.max(1, result.getTotalPages())
+            totalPages
         );
     }
 

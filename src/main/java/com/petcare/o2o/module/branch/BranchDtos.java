@@ -60,10 +60,21 @@ public final class BranchDtos {
         int capacity,
         int bookedCount,
         boolean available,
-        boolean isPast
+        boolean isPast,
+        boolean exceedsClosingTime,
+        String estimatedEndTime
     ) {
         public static TimeSlotDto from(BranchTimeSlot slot, boolean notInPast) {
-            boolean avail = slot.hasAvailableSpot() && notInPast;
+            return from(slot, notInPast, true, slot.getEndTime().format(HH_MM));
+        }
+
+        public static TimeSlotDto from(
+            BranchTimeSlot slot,
+            boolean notInPast,
+            boolean fitsBeforeClosing,
+            String estimatedEndTime
+        ) {
+            boolean avail = slot.hasAvailableSpot() && notInPast && fitsBeforeClosing;
             return new TimeSlotDto(
                 slot.getId().toString(),
                 slot.getStartTime().format(HH_MM),
@@ -71,7 +82,9 @@ public final class BranchDtos {
                 slot.getMaxCapacity(),
                 slot.getBookedCount(),
                 avail,
-                !notInPast
+                !notInPast,
+                !fitsBeforeClosing,
+                estimatedEndTime
             );
         }
     }

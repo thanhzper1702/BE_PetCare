@@ -8,14 +8,22 @@ import com.petcare.o2o.module.catalog.CatalogService;
 import com.petcare.o2o.module.catalog.PetService;
 import java.time.LocalDate;
 import java.time.LocalTime;
+import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeParseException;
 import java.util.Comparator;
 import java.util.List;
 import java.util.UUID;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 @Service
 public class BranchService {
+
+    private static final DateTimeFormatter HH_MM = DateTimeFormatter.ofPattern("HH:mm");
+    private static final Pattern CLOSING_TIME_PATTERN = Pattern.compile("-\\s*(\\d{1,2}:\\d{2})");
+    private static final LocalTime DEFAULT_CLOSING_TIME = LocalTime.of(21, 0);
 
     private final BranchRepository branchRepository;
     private final SlotGeneratorService slotGeneratorService;
@@ -55,8 +63,9 @@ public class BranchService {
     @Transactional
     public List<TimeSlotDto> getTimeSlots(String branchIdOrCode, String serviceIdOrCode, LocalDate date) {
         Branch branch = resolveBranch(branchIdOrCode);
+        PetService service = null;
         if (serviceIdOrCode != null && !serviceIdOrCode.isBlank()) {
-            PetService service = catalogService.resolveService(serviceIdOrCode);
+            service = catalogService.resolveService(serviceIdOrCode);
             if (!branch.offersService(service.getId())) {
                 return List.of();
             }
@@ -67,13 +76,63 @@ public class BranchService {
         List<BranchTimeSlot> slots = slotGeneratorService.ensureSlotsForDate(branch.getId(), date);
         LocalDate today = LocalDate.now();
         LocalTime now = LocalTime.now();
+        final PetService selectedService = service;
 
         return slots.stream()
             .map(slot -> {
                 boolean notInPast = date.isAfter(today) || (date.isEqual(today) && slot.getStartTime().isAfter(now));
-                return TimeSlotDto.from(slot, notInPast);
+                boolean fitsBeforeClosing = fitsBeforeClosing(slot.getStartTime(), selectedService, branch.getOpenHours());
+                String estimatedEnd = computeEstimatedEndTime(slot.getStartTime(), slot.getEndTime(), selectedService);
+                return TimeSlotDto.from(slot, notInPast, fitsBeforeClosing, estimatedEnd);
             })
             .toList();
+    }
+
+    public static LocalTime parseClosingTime(String openHours) {
+        if (openHours != null && !openHours.isBlank()) {
+            Matcher matcher = CLOSING_TIME_PATTERN.matcher(openHours);
+            if (matcher.find()) {
+                try {
+                    String raw = matcher.group(1);
+                    if (raw.length() == 4) {
+                        raw = "0" + raw;
+                    }
+                    return LocalTime.parse(raw);
+                } catch (DateTimeParseException ignored) {
+                    // Fallback to default closing time
+                }
+            }
+        }
+        return DEFAULT_CLOSING_TIME;
+    }
+
+    public static boolean isOvernightService(PetService service) {
+        return service != null
+            && ("HOTEL".equalsIgnoreCase(service.getCategory())
+                || (service.getDurationMinutes() != null && service.getDurationMinutes() >= 1440));
+    }
+
+    public static boolean fitsBeforeClosing(LocalTime startTime, PetService service, String openHours) {
+        if (startTime == null || service == null || service.getDurationMinutes() == null || isOvernightService(service)) {
+            return true;
+        }
+        LocalTime closingTime = parseClosingTime(openHours);
+        long endSeconds = startTime.toSecondOfDay() + (long) service.getDurationMinutes() * 60L;
+        return endSeconds <= closingTime.toSecondOfDay();
+    }
+
+    public static String computeEstimatedEndTime(LocalTime startTime, LocalTime slotEndTime, PetService service) {
+        if (service == null || service.getDurationMinutes() == null) {
+            return slotEndTime.format(HH_MM);
+        }
+        if (isOvernightService(service)) {
+            return null;
+        }
+        long endSeconds = startTime.toSecondOfDay() + (long) service.getDurationMinutes() * 60L;
+        if (endSeconds >= 24 * 3600L) {
+            return null;
+        }
+        return LocalTime.ofSecondOfDay(endSeconds).format(HH_MM);
     }
 
     @Transactional(readOnly = true)

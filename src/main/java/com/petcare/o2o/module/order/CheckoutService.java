@@ -216,6 +216,12 @@ public class CheckoutService {
             if (bReq.bookingDate().isAfter(today.plusDays(SlotGeneratorService.MAX_BOOKING_ADVANCE_DAYS))) {
                 throw new BadRequestException("Chỉ hỗ trợ đặt lịch trước tối đa " + SlotGeneratorService.MAX_BOOKING_ADVANCE_DAYS + " ngày.");
             }
+            if (!BranchService.fitsBeforeClosing(startTime, srv, branch.getOpenHours())) {
+                throw new BadRequestException(
+                    "Khung giờ " + bReq.startTime() + " không đủ thời lượng dịch vụ (" + srv.getDurationMinutes()
+                        + " phút) trước giờ đóng cửa chi nhánh (" + BranchService.parseClosingTime(branch.getOpenHours()) + ")."
+                );
+            }
 
             BranchTimeSlot slot = slotGeneratorService.ensureSpecificSlot(branch.getId(), bReq.bookingDate(), startTime, endTime);
             int reserved = slotRepository.reserveSlotAtomically(slot.getId());
