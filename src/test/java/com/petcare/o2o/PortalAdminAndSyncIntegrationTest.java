@@ -1008,4 +1008,159 @@ class PortalAdminAndSyncIntegrationTest {
                 .header("Authorization", "Bearer " + adminToken))
             .andExpect(status().isNoContent());
     }
+
+    @Test
+    void verifiedPurchaseReviewCrudAndRatingRecalculationWork() throws Exception {
+        String customerToken = login("minhanh@petcare.vn", "password123");
+        String staffToken = login("staff@petcare.vn", "password123");
+        String adminToken = login("admin@petcare.vn", "password123");
+
+        // 1. GET /api/reviews/me requires auth (401)
+        mockMvc.perform(get("/api/reviews/me"))
+            .andExpect(status().isUnauthorized());
+
+        // 2. Customer who has NOT purchased prod_03 is blocked with 403 Forbidden
+        mockMvc.perform(post("/api/reviews")
+                .header("Authorization", "Bearer " + customerToken)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                    {
+                      "targetType": "PRODUCT",
+                      "targetId": "prod_03",
+                      "rating": 5,
+                      "comment": "Chưa mua mà cố tình gửi đánh giá"
+                    }
+                    """))
+            .andExpect(status().isForbidden());
+
+        // 3. Create PAY_AT_STORE order (status = PROCESSING, not paid yet) -> still blocked (403)
+        MvcResult checkoutRes = mockMvc.perform(post("/api/orders/checkout")
+                .header("Authorization", "Bearer " + customerToken)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                    {
+                      "customerName": "Nguyễn Minh Anh",
+                      "customerEmail": "minhanh@petcare.vn",
+                      "customerPhone": "0909123456",
+                      "deliveryMethod": "PICKUP_AT_BRANCH",
+                      "paymentMethod": "PAY_AT_STORE",
+                      "productItems": [{"productId": "prod_03", "quantity": 1}]
+                    }
+                    """))
+            .andExpect(status().isCreated())
+            .andReturn();
+        String orderId = objectMapper.readTree(checkoutRes.getResponse().getContentAsString())
+            .get("orderId").asText();
+
+        mockMvc.perform(post("/api/reviews")
+                .header("Authorization", "Bearer " + customerToken)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                    {
+                      "targetType": "PRODUCT",
+                      "targetId": "prod_03",
+                      "orderId": "%s",
+                      "rating": 4,
+                      "comment": "Đơn đang xử lý chưa thanh toán"
+                    }
+                    """.formatted(orderId)))
+            .andExpect(status().isForbidden());
+
+        // 4. Mark order COMPLETED -> customer can review once (201) & duplicate is rejected (409)
+        mockMvc.perform(patch("/api/admin/orders/" + orderId + "/status")
+                .header("Authorization", "Bearer " + adminToken)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"status\":\"COMPLETED\"}"))
+            .andExpect(status().isOk());
+
+        MvcResult revRes = mockMvc.perform(post("/api/reviews")
+                .header("Authorization", "Bearer " + customerToken)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                    {
+                      "targetType": "PRODUCT",
+                      "targetId": "prod_03",
+                      "orderId": "%s",
+                      "rating": 4,
+                      "comment": "Sữa tắm thơm nhẹ, bé không bị ngứa sau khi tắm!"
+                    }
+                    """.formatted(orderId)))
+            .andExpect(status().isCreated())
+            .andExpect(jsonPath("$.verifiedPurchase").value(true))
+            .andExpect(jsonPath("$.orderId").value(orderId))
+            .andExpect(jsonPath("$.rating").value(4))
+            .andReturn();
+        String reviewId = objectMapper.readTree(revRes.getResponse().getContentAsString())
+            .get("id").asText();
+
+        // Duplicate review for same order item -> 409 Conflict
+        mockMvc.perform(post("/api/reviews")
+                .header("Authorization", "Bearer " + customerToken)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                    {
+                      "targetType": "PRODUCT",
+                      "targetId": "prod_03",
+                      "orderId": "%s",
+                      "rating": 5,
+                      "comment": "Thử gửi đánh giá trùng trên cùng đơn hàng"
+                    }
+                    """.formatted(orderId)))
+            .andExpect(status().isConflict());
+
+        // Verify product ratingAvg=4.0, reviewCount=1 & GET /api/reviews/me contains it
+        MvcResult prodAfterCreate = mockMvc.perform(get("/api/products")
+                .param("search", "SOS")
+                .param("pageSize", "20"))
+            .andExpect(status().isOk())
+            .andReturn();
+        String prodSlug = null;
+        for (JsonNode p : objectMapper.readTree(prodAfterCreate.getResponse().getContentAsString()).get("items")) {
+            if ("prod_03".equals(p.get("code").asText())) {
+                prodSlug = p.get("slug").asText();
+                assertThat(p.get("reviewCount").asInt()).isEqualTo(1);
+                assertThat(p.get("ratingAvg").asDouble()).isEqualTo(4.0);
+            }
+        }
+        assertThat(prodSlug).isNotNull();
+
+        mockMvc.perform(get("/api/reviews/me")
+                .header("Authorization", "Bearer " + customerToken))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$[0].id").value(reviewId));
+
+        // 5. Another user cannot edit or delete someone else's review (403)
+        mockMvc.perform(put("/api/reviews/" + reviewId)
+                .header("Authorization", "Bearer " + staffToken)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"rating\":1,\"comment\":\"Cố sửa đánh giá người khác\"}"))
+            .andExpect(status().isForbidden());
+
+        mockMvc.perform(delete("/api/reviews/" + reviewId)
+                .header("Authorization", "Bearer " + staffToken))
+            .andExpect(status().isForbidden());
+
+        // 6. Author edits review (4 -> 5 stars) -> product recalculates to 5.0 (1)
+        mockMvc.perform(put("/api/reviews/" + reviewId)
+                .header("Authorization", "Bearer " + customerToken)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"rating\":5,\"comment\":\"Dùng thêm vài lần thấy lông mượt rõ rệt, rất ưng ý!\"}"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.rating").value(5));
+
+        mockMvc.perform(get("/api/products/" + prodSlug))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.reviewCount").value(1))
+            .andExpect(jsonPath("$.ratingAvg").value(5.0));
+
+        // 7. Author deletes review -> product recalculates back to 0.0 (0)
+        mockMvc.perform(delete("/api/reviews/" + reviewId)
+                .header("Authorization", "Bearer " + customerToken))
+            .andExpect(status().isNoContent());
+
+        mockMvc.perform(get("/api/products/" + prodSlug))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.reviewCount").value(0))
+            .andExpect(jsonPath("$.ratingAvg").value(0.0));
+    }
 }

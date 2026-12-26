@@ -11,6 +11,10 @@ public final class CatalogDtos {
 
     public record ReviewItemDto(
         String id,
+        String userId,
+        String orderId,
+        String targetType,
+        String targetId,
         String authorName,
         int rating,
         String comment,

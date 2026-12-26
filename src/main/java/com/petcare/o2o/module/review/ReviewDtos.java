@@ -14,11 +14,21 @@ public final class ReviewDtos {
         String targetType,
         @NotBlank(message = "targetId không được để trống")
         String targetId,
+        String orderId,
         @Min(value = 1, message = "Đánh giá tối thiểu 1 sao")
         @Max(value = 5, message = "Đánh giá tối đa 5 sao")
         int rating,
         @NotBlank(message = "Vui lòng nhập nội dung đánh giá")
-        @Size(max = 1000, message = "Nội dung đánh giá tối đa 1000 ký tự")
+        @Size(min = 5, max = 1000, message = "Nội dung đánh giá từ 5 đến 1000 ký tự")
+        String comment
+    ) {}
+
+    public record UpdateReviewRequest(
+        @Min(value = 1, message = "Đánh giá tối thiểu 1 sao")
+        @Max(value = 5, message = "Đánh giá tối đa 5 sao")
+        int rating,
+        @NotBlank(message = "Vui lòng nhập nội dung đánh giá")
+        @Size(min = 5, max = 1000, message = "Nội dung đánh giá từ 5 đến 1000 ký tự")
         String comment
     ) {}
 }

@@ -115,6 +115,7 @@ public class SecurityConfig {
                 .requestMatchers(HttpMethod.GET, "/api/orders/*/invoice.pdf").permitAll()
                 .requestMatchers(HttpMethod.GET, "/api/payments/vnpay/**").permitAll()
                 .requestMatchers(HttpMethod.GET, "/api/qr/**").permitAll()
+                .requestMatchers(HttpMethod.GET, "/api/reviews/me").authenticated()
                 .requestMatchers(HttpMethod.GET, "/api/reviews/**").permitAll()
                 .requestMatchers(HttpMethod.POST, "/api/newsletter/subscribe").permitAll()
                 .requestMatchers(HttpMethod.POST, "/api/events/batch").permitAll()

@@ -210,6 +210,12 @@ public class CatalogService {
         return reviews.stream()
             .map(r -> new ReviewItemDto(
                 r.getId().toString(),
+                r.getUserId().toString(),
+                r.getOrderId() != null ? r.getOrderId().toString() : null,
+                r.getTargetType(),
+                r.getProductId() != null
+                    ? r.getProductId().toString()
+                    : (r.getServiceId() != null ? r.getServiceId().toString() : null),
                 names.getOrDefault(r.getUserId(), "Khách hàng PetCare"),
                 r.getRating(),
                 r.getComment(),

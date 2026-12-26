@@ -1,6 +1,8 @@
 package com.petcare.o2o.module.review;
 
 import com.petcare.o2o.common.exception.BadRequestException;
+import com.petcare.o2o.common.exception.ConflictException;
+import com.petcare.o2o.common.exception.ForbiddenException;
 import com.petcare.o2o.common.exception.ResourceNotFoundException;
 import com.petcare.o2o.module.auth.User;
 import com.petcare.o2o.module.auth.UserRepository;
@@ -15,11 +17,14 @@ import com.petcare.o2o.module.order.Order;
 import com.petcare.o2o.module.order.OrderItemRepository;
 import com.petcare.o2o.module.order.OrderRepository;
 import com.petcare.o2o.module.review.ReviewDtos.CreateReviewRequest;
+import com.petcare.o2o.module.review.ReviewDtos.UpdateReviewRequest;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Collectors;
 import org.springframework.stereotype.Service;
@@ -71,65 +76,238 @@ public class ReviewService {
         return toDtos(reviews);
     }
 
+    @Transactional(readOnly = true)
+    public List<ReviewItemDto> getMyReviews(UUID userId) {
+        return toDtos(reviewRepository.findByUserIdOrderByCreatedAtDesc(userId));
+    }
+
     @Transactional
     public ReviewItemDto createReview(UUID userId, CreateReviewRequest request) {
         User author = userRepository.findById(userId)
             .orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy người dùng"));
 
         String type = normalizeType(request.targetType());
-        List<Order> paidOrders = orderRepository.findByUserIdOrderByCreatedAtDesc(userId).stream()
-            .filter(o -> "PAID".equals(o.getStatus()) || "COMPLETED".equals(o.getStatus()))
-            .toList();
-        List<UUID> paidOrderIds = paidOrders.stream().map(Order::getId).toList();
-
-        Review review = new Review();
-        review.setUserId(userId);
-        review.setTargetType(type);
-        review.setRating(request.rating());
-        review.setComment(request.comment().trim());
+        String trimmedComment = request.comment() != null ? request.comment().trim() : "";
+        if (trimmedComment.length() < 5) {
+            throw new BadRequestException("Vui lòng nhập nội dung đánh giá tối thiểu 5 ký tự.");
+        }
 
         if ("PRODUCT".equals(type)) {
             Product product = catalogService.resolveProduct(request.targetId());
-            review.setProductId(product.getId());
+            UUID verifiedOrderId = resolveEligibleOrderIdForProduct(userId, product.getId(), request.orderId());
 
-            UUID verifiedOrderId = paidOrderIds.isEmpty() ? null :
-                orderItemRepository.findByOrderIdIn(paidOrderIds).stream()
-                    .filter(it -> product.getId().equals(it.getProductId()))
-                    .map(it -> it.getOrderId())
-                    .findFirst()
-                    .orElse(null);
-
+            Review review = new Review();
+            review.setUserId(userId);
             review.setOrderId(verifiedOrderId);
-            review.setVerifiedPurchase(verifiedOrderId != null);
-            Review saved = reviewRepository.save(review);
+            review.setTargetType(type);
+            review.setProductId(product.getId());
+            review.setRating(request.rating());
+            review.setComment(trimmedComment);
+            review.setVerifiedPurchase(true);
+            Review saved = reviewRepository.saveAndFlush(review);
 
-            int oldCount = product.getReviewCount() != null ? product.getReviewCount() : 0;
-            product.setRatingAvg(computeWeightedAvg(product.getRatingAvg(), oldCount, request.rating()));
-            product.setReviewCount(oldCount + 1);
-            productRepository.save(product);
-
+            recalculateProductRating(product.getId());
             return toDto(saved, author.getFullName());
         } else {
             PetService service = catalogService.resolveService(request.targetId());
-            review.setServiceId(service.getId());
+            UUID verifiedOrderId = resolveEligibleOrderIdForService(userId, service.getId(), request.orderId());
 
-            UUID verifiedOrderId = paidOrderIds.isEmpty() ? null :
-                bookingRepository.findByOrderIdIn(paidOrderIds).stream()
-                    .filter(bk -> service.getId().equals(bk.getServiceId()))
-                    .map(bk -> bk.getOrderId())
-                    .findFirst()
-                    .orElse(null);
-
+            Review review = new Review();
+            review.setUserId(userId);
             review.setOrderId(verifiedOrderId);
-            review.setVerifiedPurchase(verifiedOrderId != null);
-            Review saved = reviewRepository.save(review);
+            review.setTargetType(type);
+            review.setServiceId(service.getId());
+            review.setRating(request.rating());
+            review.setComment(trimmedComment);
+            review.setVerifiedPurchase(true);
+            Review saved = reviewRepository.saveAndFlush(review);
 
-            int oldCount = service.getReviewCount() != null ? service.getReviewCount() : 0;
-            service.setRatingAvg(computeWeightedAvg(service.getRatingAvg(), oldCount, request.rating()));
-            service.setReviewCount(oldCount + 1);
-            petServiceRepository.save(service);
-
+            recalculateServiceRating(service.getId());
             return toDto(saved, author.getFullName());
+        }
+    }
+
+    @Transactional
+    public ReviewItemDto updateReview(UUID userId, UUID reviewId, UpdateReviewRequest request) {
+        Review review = reviewRepository.findById(reviewId)
+            .orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy đánh giá cần cập nhật."));
+
+        if (!review.getUserId().equals(userId)) {
+            throw new ForbiddenException("Bạn chỉ có thể chỉnh sửa đánh giá của chính mình.");
+        }
+
+        String trimmedComment = request.comment() != null ? request.comment().trim() : "";
+        if (trimmedComment.length() < 5) {
+            throw new BadRequestException("Vui lòng nhập nội dung đánh giá tối thiểu 5 ký tự.");
+        }
+
+        review.setRating(request.rating());
+        review.setComment(trimmedComment);
+        Review saved = reviewRepository.saveAndFlush(review);
+
+        if ("PRODUCT".equals(review.getTargetType()) && review.getProductId() != null) {
+            recalculateProductRating(review.getProductId());
+        } else if ("SERVICE".equals(review.getTargetType()) && review.getServiceId() != null) {
+            recalculateServiceRating(review.getServiceId());
+        }
+
+        User author = userRepository.findById(userId).orElse(null);
+        return toDto(saved, author != null ? author.getFullName() : "Khách hàng PetCare");
+    }
+
+    @Transactional
+    public void deleteReview(UUID userId, boolean isAdmin, UUID reviewId) {
+        Review review = reviewRepository.findById(reviewId)
+            .orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy đánh giá cần xóa."));
+
+        if (!isAdmin && !review.getUserId().equals(userId)) {
+            throw new ForbiddenException("Bạn không có quyền xóa đánh giá này.");
+        }
+
+        String targetType = review.getTargetType();
+        UUID productId = review.getProductId();
+        UUID serviceId = review.getServiceId();
+
+        reviewRepository.delete(review);
+        reviewRepository.flush();
+
+        if ("PRODUCT".equals(targetType) && productId != null) {
+            recalculateProductRating(productId);
+        } else if ("SERVICE".equals(targetType) && serviceId != null) {
+            recalculateServiceRating(serviceId);
+        }
+    }
+
+    private UUID resolveEligibleOrderIdForProduct(UUID userId, UUID productId, String requestedOrderId) {
+        if (requestedOrderId != null && !requestedOrderId.isBlank()) {
+            UUID orderId = parseOrderId(requestedOrderId);
+            Order order = orderRepository.findById(orderId)
+                .orElseThrow(() -> new ForbiddenException("Đơn hàng không tồn tại hoặc không thuộc tài khoản của bạn."));
+            if (!order.getUserId().equals(userId)) {
+                throw new ForbiddenException("Đơn hàng không thuộc tài khoản của bạn.");
+            }
+            if (!isEligibleOrderStatus(order.getStatus())) {
+                throw new ForbiddenException("Chỉ có thể đánh giá sản phẩm sau khi đơn hàng đã thanh toán hoặc hoàn tất.");
+            }
+            boolean hasProduct = orderItemRepository.findByOrderId(orderId).stream()
+                .anyMatch(it -> productId.equals(it.getProductId()));
+            if (!hasProduct) {
+                throw new ForbiddenException("Đơn hàng này không chứa sản phẩm bạn muốn đánh giá.");
+            }
+            if (reviewRepository.existsByUserIdAndOrderIdAndProductId(userId, orderId, productId)) {
+                throw new ConflictException("Bạn đã đánh giá sản phẩm này trong đơn hàng. Vui lòng chọn Xem / Sửa đánh giá.");
+            }
+            return orderId;
+        }
+
+        List<UUID> eligibleOrderIds = orderRepository.findByUserIdOrderByCreatedAtDesc(userId).stream()
+            .filter(o -> isEligibleOrderStatus(o.getStatus()))
+            .map(Order::getId)
+            .toList();
+        if (eligibleOrderIds.isEmpty()) {
+            throw new ForbiddenException("Chỉ khách hàng đã mua và thanh toán/hoàn tất đơn hàng chứa sản phẩm này mới có thể đánh giá.");
+        }
+
+        Set<UUID> ordersWithProduct = orderItemRepository.findByOrderIdIn(eligibleOrderIds).stream()
+            .filter(it -> productId.equals(it.getProductId()))
+            .map(it -> it.getOrderId())
+            .collect(Collectors.toCollection(LinkedHashSet::new));
+        if (ordersWithProduct.isEmpty()) {
+            throw new ForbiddenException("Chỉ khách hàng đã mua và thanh toán/hoàn tất đơn hàng chứa sản phẩm này mới có thể đánh giá.");
+        }
+
+        for (UUID ordId : eligibleOrderIds) {
+            if (ordersWithProduct.contains(ordId)
+                && !reviewRepository.existsByUserIdAndOrderIdAndProductId(userId, ordId, productId)) {
+                return ordId;
+            }
+        }
+        throw new ConflictException("Bạn đã đánh giá sản phẩm này cho tất cả đơn hàng đã mua. Hãy vào Đơn hàng của tôi để xem hoặc sửa đánh giá.");
+    }
+
+    private UUID resolveEligibleOrderIdForService(UUID userId, UUID serviceId, String requestedOrderId) {
+        if (requestedOrderId != null && !requestedOrderId.isBlank()) {
+            UUID orderId = parseOrderId(requestedOrderId);
+            Order order = orderRepository.findById(orderId)
+                .orElseThrow(() -> new ForbiddenException("Đơn hàng không tồn tại hoặc không thuộc tài khoản của bạn."));
+            if (!order.getUserId().equals(userId)) {
+                throw new ForbiddenException("Đơn hàng không thuộc tài khoản của bạn.");
+            }
+            if (!isEligibleOrderStatus(order.getStatus())) {
+                throw new ForbiddenException("Chỉ có thể đánh giá dịch vụ sau khi đơn hàng đã thanh toán hoặc hoàn tất.");
+            }
+            boolean hasService = bookingRepository.findByOrderId(orderId).stream()
+                .anyMatch(bk -> serviceId.equals(bk.getServiceId()) && !"CANCELLED".equalsIgnoreCase(bk.getStatus()));
+            if (!hasService) {
+                throw new ForbiddenException("Đơn hàng này không chứa lịch hẹn dịch vụ hợp lệ để đánh giá.");
+            }
+            if (reviewRepository.existsByUserIdAndOrderIdAndServiceId(userId, orderId, serviceId)) {
+                throw new ConflictException("Bạn đã đánh giá dịch vụ này trong đơn hàng. Vui lòng chọn Xem / Sửa đánh giá.");
+            }
+            return orderId;
+        }
+
+        List<UUID> eligibleOrderIds = orderRepository.findByUserIdOrderByCreatedAtDesc(userId).stream()
+            .filter(o -> isEligibleOrderStatus(o.getStatus()))
+            .map(Order::getId)
+            .toList();
+        if (eligibleOrderIds.isEmpty()) {
+            throw new ForbiddenException("Chỉ khách hàng đã đặt và thanh toán/hoàn tất dịch vụ này mới có thể đánh giá.");
+        }
+
+        Set<UUID> ordersWithService = bookingRepository.findByOrderIdIn(eligibleOrderIds).stream()
+            .filter(bk -> serviceId.equals(bk.getServiceId()) && !"CANCELLED".equalsIgnoreCase(bk.getStatus()))
+            .map(bk -> bk.getOrderId())
+            .collect(Collectors.toCollection(LinkedHashSet::new));
+        if (ordersWithService.isEmpty()) {
+            throw new ForbiddenException("Chỉ khách hàng đã đặt và thanh toán/hoàn tất dịch vụ này mới có thể đánh giá.");
+        }
+
+        for (UUID ordId : eligibleOrderIds) {
+            if (ordersWithService.contains(ordId)
+                && !reviewRepository.existsByUserIdAndOrderIdAndServiceId(userId, ordId, serviceId)) {
+                return ordId;
+            }
+        }
+        throw new ConflictException("Bạn đã đánh giá dịch vụ này cho tất cả đơn hàng đã sử dụng. Hãy vào Đơn hàng của tôi để xem hoặc sửa đánh giá.");
+    }
+
+    private void recalculateProductRating(UUID productId) {
+        productRepository.findById(productId).ifPresent(product -> {
+            long count = reviewRepository.countByProductId(productId);
+            Double avg = count > 0 ? reviewRepository.avgRatingByProductId(productId) : null;
+            product.setReviewCount((int) count);
+            product.setRatingAvg(toRoundedRating(count, avg));
+            productRepository.save(product);
+        });
+    }
+
+    private void recalculateServiceRating(UUID serviceId) {
+        petServiceRepository.findById(serviceId).ifPresent(service -> {
+            long count = reviewRepository.countByServiceId(serviceId);
+            Double avg = count > 0 ? reviewRepository.avgRatingByServiceId(serviceId) : null;
+            service.setReviewCount((int) count);
+            service.setRatingAvg(toRoundedRating(count, avg));
+            petServiceRepository.save(service);
+        });
+    }
+
+    private BigDecimal toRoundedRating(long count, Double avg) {
+        if (count <= 0 || avg == null || !Double.isFinite(avg)) {
+            return BigDecimal.ZERO.setScale(1, RoundingMode.HALF_UP);
+        }
+        return BigDecimal.valueOf(avg).setScale(1, RoundingMode.HALF_UP);
+    }
+
+    private boolean isEligibleOrderStatus(String status) {
+        return "PAID".equals(status) || "COMPLETED".equals(status);
+    }
+
+    private UUID parseOrderId(String raw) {
+        try {
+            return UUID.fromString(raw.trim());
+        } catch (IllegalArgumentException ex) {
+            throw new BadRequestException("Mã đơn hàng (orderId) không hợp lệ.");
         }
     }
 
@@ -144,13 +322,6 @@ public class ReviewService {
         return norm;
     }
 
-    private BigDecimal computeWeightedAvg(BigDecimal currentAvg, int currentCount, int newRating) {
-        BigDecimal safeAvg = currentAvg != null ? currentAvg : BigDecimal.ZERO;
-        return safeAvg.multiply(BigDecimal.valueOf(currentCount))
-            .add(BigDecimal.valueOf(newRating))
-            .divide(BigDecimal.valueOf(currentCount + 1L), 1, RoundingMode.HALF_UP);
-    }
-
     private List<ReviewItemDto> toDtos(List<Review> reviews) {
         if (reviews.isEmpty()) return List.of();
         List<UUID> userIds = reviews.stream().map(Review::getUserId).distinct().toList();
@@ -162,8 +333,15 @@ public class ReviewService {
     }
 
     private ReviewItemDto toDto(Review r, String authorName) {
+        String targetId = r.getProductId() != null
+            ? r.getProductId().toString()
+            : (r.getServiceId() != null ? r.getServiceId().toString() : null);
         return new ReviewItemDto(
             r.getId().toString(),
+            r.getUserId().toString(),
+            r.getOrderId() != null ? r.getOrderId().toString() : null,
+            r.getTargetType(),
+            targetId,
             authorName,
             r.getRating(),
             r.getComment(),

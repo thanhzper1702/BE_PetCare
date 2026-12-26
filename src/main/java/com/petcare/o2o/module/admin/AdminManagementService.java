@@ -348,7 +348,7 @@ public class AdminManagementService {
         p.setId(UUID.randomUUID());
         p.setCode("prod_" + UUID.randomUUID().toString().substring(0, 8));
         p.setSlug(uniqueProductSlug(req.name(), null));
-        p.setRatingAvg(new BigDecimal("5.0"));
+        p.setRatingAvg(BigDecimal.ZERO.setScale(1));
         p.setReviewCount(0);
         p.setFlashSaleSold(0);
         String resolvedImage = r2StorageService.validateAndVerifyImageReference(
@@ -430,7 +430,7 @@ public class AdminManagementService {
         s.setId(UUID.randomUUID());
         s.setCode("srv_" + UUID.randomUUID().toString().substring(0, 8));
         s.setSlug(uniqueServiceSlug(req.name(), null));
-        s.setRatingAvg(new BigDecimal("5.0"));
+        s.setRatingAvg(BigDecimal.ZERO.setScale(1));
         s.setReviewCount(0);
         String resolvedImage = r2StorageService.validateAndVerifyImageReference(
             req.imageObjectKey(),
