@@ -330,7 +330,11 @@ class PortalAdminAndSyncIntegrationTest {
             .andExpect(jsonPath("$.clvSegments[0].tier").value("Mới (1 đơn)"))
             .andExpect(jsonPath("$.clvSegments[0].totalRevenue").exists())
             .andExpect(jsonPath("$.safety.monthlyTrend[0].monthKey").exists())
-            .andExpect(jsonPath("$.safety.monthlyTrend[0].authAlerts").exists());
+            .andExpect(jsonPath("$.safety.monthlyTrend[0].authAlerts").exists())
+            .andExpect(jsonPath("$.funnel.stages.length()").value(5))
+            .andExpect(jsonPath("$.funnel.stages[0].key").value("visit"))
+            .andExpect(jsonPath("$.funnel.stages[4].key").value("purchase"))
+            .andExpect(jsonPath("$.funnel.overallConversionPct").isNumber());
 
         // Create -> Patch -> Delete product
         MvcResult createProd = mockMvc.perform(post("/api/admin/products")

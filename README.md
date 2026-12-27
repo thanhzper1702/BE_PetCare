@@ -26,3 +26,5 @@ Backend REST API cho nền tảng TMĐT Đặt lịch Spa/Khám thú y & Bán ph
 - [ROADMAP.md](./ROADMAP.md)
 - [docs/class-diagram-petcare.png](./docs/class-diagram-petcare.png)
 - [docs/class-diagram-petcare.puml](./docs/class-diagram-petcare.puml)
+
+- [Chương 6 và hướng dẫn chạy seed/ETL SV3](./docs/SV3_ANALYTICS.md)

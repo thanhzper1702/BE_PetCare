@@ -13,6 +13,9 @@ import com.petcare.o2o.module.admin.AdminDtos.SafetyMonthlyPointDto;
 import com.petcare.o2o.module.admin.AdminDtos.TimeSlotHeatmapCellDto;
 import com.petcare.o2o.module.admin.AdminDtos.TopPerformerItemDto;
 import com.petcare.o2o.module.admin.AdminDtos.UtmAttributionItemDto;
+import com.petcare.o2o.module.admin.AdminDtos.ConversionFunnelDto;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.petcare.o2o.module.auth.SecurityAuditLog;
 import com.petcare.o2o.module.auth.SecurityAuditLogRepository;
 import com.petcare.o2o.module.booking.Booking;
@@ -33,6 +36,7 @@ import com.petcare.o2o.module.tracking.TrackingEvent;
 import com.petcare.o2o.module.tracking.TrackingEventRepository;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.YearMonth;
 import java.time.format.DateTimeFormatter;
@@ -77,6 +81,7 @@ public class AdminAnalyticsService {
     private final PetServiceRepository petServiceRepository;
     private final TrackingEventRepository trackingEventRepository;
     private final SecurityAuditLogRepository auditLogRepository;
+    private final ObjectMapper objectMapper;
 
     public AdminAnalyticsService(
         OrderRepository orderRepository,
@@ -87,7 +92,8 @@ public class AdminAnalyticsService {
         ProductRepository productRepository,
         PetServiceRepository petServiceRepository,
         TrackingEventRepository trackingEventRepository,
-        SecurityAuditLogRepository auditLogRepository
+        SecurityAuditLogRepository auditLogRepository,
+        ObjectMapper objectMapper
     ) {
         this.orderRepository = orderRepository;
         this.orderItemRepository = orderItemRepository;
@@ -98,6 +104,7 @@ public class AdminAnalyticsService {
         this.petServiceRepository = petServiceRepository;
         this.trackingEventRepository = trackingEventRepository;
         this.auditLogRepository = auditLogRepository;
+        this.objectMapper = objectMapper;
     }
 
     @Transactional(readOnly = true)
@@ -203,7 +210,9 @@ public class AdminAnalyticsService {
         List<HeatmapBranchDto> heatmapBranches = branches.stream()
             .map(b -> new HeatmapBranchDto(b.getId().toString(), shortenBranch(b)))
             .toList();
-        List<TimeSlotHeatmapCellDto> heatmapCells = buildHeatmapCells(branches, allBookings, orderByStatusMap(heatmapOrders));
+        List<TimeSlotHeatmapCellDto> heatmapCells = buildHeatmapCells(
+            branches, allBookings, orderByStatusMap(heatmapOrders), cutoff, now.toLocalDate(), selectedMonth
+        );
         List<TimeSlotHeatmapCellDto> relevantHeatmapCells = resolvedBranchUuid == null
             ? heatmapCells
             : heatmapCells.stream().filter(c -> resolvedBranchUuid.toString().equals(c.branchId())).toList();
@@ -229,7 +238,22 @@ public class AdminAnalyticsService {
         List<TrackingEvent> scopedEvents = rangeEvents.stream()
             .filter(e -> !hasMonthFilter || e.getOccurredAt().format(MONTH_KEY_FMT).equals(selectedMonth))
             .toList();
-        List<UtmAttributionItemDto> utmAttribution = buildUtmAttribution(utmBaseOrders, scopedEvents);
+        List<TrackingEvent> branchEvents = scopedEvents;
+        if (resolvedBranchUuid != null) {
+            Branch branch = branchMap.get(resolvedBranchUuid);
+            Set<String> branchSessions = scopedEvents.stream()
+                .filter(event -> !Boolean.TRUE.equals(event.getIsSuspicious()))
+                .filter(event -> branch != null && referencesBranch(event, branch))
+                .map(TrackingEvent::getSessionId)
+                .collect(Collectors.toSet());
+            utmBaseOrders.stream().map(Order::getSessionId).filter(Objects::nonNull).forEach(branchSessions::add);
+            branchEvents = scopedEvents.stream().filter(event -> branchSessions.contains(event.getSessionId())).toList();
+        }
+        List<UtmAttributionItemDto> utmAttribution = buildUtmAttribution(utmBaseOrders, branchEvents);
+        List<TrackingEvent> funnelEvents = branchEvents.stream()
+            .filter(event -> !hasUtmFilter || utmSourceFilter.equalsIgnoreCase(normalizeUtm(event.getUtmSource())))
+            .toList();
+        ConversionFunnelDto funnel = ConversionFunnel.summarize(funnelEvents, filteredOrders);
 
         Set<UUID> validOrderIds = validOrders.stream().map(Order::getId).collect(Collectors.toSet());
         List<TopPerformerItemDto> topProducts = buildTopProducts(validOrderIds, allProducts);
@@ -239,8 +263,10 @@ public class AdminAnalyticsService {
         OperationalSafetyDto safety = buildOperationalSafety(
             filteredOrders,
             rangeOrders,
-            scopedEvents,
-            rangeEvents,
+            funnelEvents,
+            rangeEvents.stream()
+                .filter(event -> !hasUtmFilter || utmSourceFilter.equalsIgnoreCase(normalizeUtm(event.getUtmSource())))
+                .toList(),
             cutoff,
             selectedMonth,
             branchMap,
@@ -277,17 +303,31 @@ public class AdminAnalyticsService {
             clvSegments,
             topProducts,
             topServices,
-            safety
+            safety,
+            funnel
         );
+    }
+
+    private boolean referencesBranch(TrackingEvent event, Branch branch) {
+        String reference = "BRANCH".equals(event.getEntityType()) ? event.getEntityId() : null;
+        if (reference == null && event.getMetadataJson() != null) {
+            try {
+                var metadata = objectMapper.readTree(event.getMetadataJson());
+                reference = metadata == null ? null : metadata.path("branchId").asText(null);
+            } catch (JsonProcessingException ignored) {
+                return false;
+            }
+        }
+        return branch.getId().toString().equals(reference) || branch.getCode().equals(reference);
     }
 
     private LocalDateTime resolveCutoff(String range, LocalDateTime now) {
         if (range == null || "all".equalsIgnoreCase(range)) return null;
         return switch (range) {
-            case "30d" -> now.minusDays(30);
-            case "90d" -> now.minusDays(90);
-            case "180d" -> now.minusDays(180);
-            default -> now.minusDays(180);
+            case "30d" -> now.toLocalDate().minusDays(30).atStartOfDay();
+            case "90d" -> now.toLocalDate().minusDays(90).atStartOfDay();
+            case "180d" -> now.toLocalDate().minusDays(180).atStartOfDay();
+            default -> now.toLocalDate().minusDays(180).atStartOfDay();
         };
     }
 
@@ -419,15 +459,20 @@ public class AdminAnalyticsService {
     private List<TimeSlotHeatmapCellDto> buildHeatmapCells(
         List<Branch> branches,
         List<Booking> allBookings,
-        Map<UUID, Order> validFilterOrders
+        Map<UUID, Order> validFilterOrders,
+        LocalDateTime cutoff,
+        LocalDate endDate,
+        String selectedMonth
     ) {
         List<BranchTimeSlot> allSlots = slotRepository.findAll();
         Map<String, List<BranchTimeSlot>> slotsByBranchTime = allSlots.stream()
+            .filter(slot -> isInHeatmapPeriod(slot.getSlotDate(), cutoff, endDate, selectedMonth))
             .collect(Collectors.groupingBy(s -> s.getBranchId() + "_" + s.getStartTime().format(HH_MM)));
 
         Map<String, List<Booking>> bookingsByBranchTime = allBookings.stream()
             .filter(b -> !"CANCELLED".equals(b.getStatus()))
             .filter(b -> validFilterOrders.containsKey(b.getOrderId()))
+            .filter(b -> isInHeatmapPeriod(b.getBookingDate(), cutoff, endDate, selectedMonth))
             .collect(Collectors.groupingBy(b -> b.getBranchId() + "_" + b.getStartTime().format(HH_MM)));
 
         List<TimeSlotHeatmapCellDto> cells = new ArrayList<>();
@@ -449,12 +494,17 @@ public class AdminAnalyticsService {
                     slotTime,
                     pct,
                     booked,
-                    Math.max(capacity, 4),
+                    capacity,
                     rev
                 ));
             }
         }
         return cells;
+    }
+
+    private boolean isInHeatmapPeriod(LocalDate date, LocalDateTime cutoff, LocalDate endDate, String selectedMonth) {
+        return !date.isAfter(endDate) && (cutoff == null || !date.isBefore(cutoff.toLocalDate()))
+            && (selectedMonth == null || selectedMonth.isBlank() || date.format(MONTH_KEY_FMT).equals(selectedMonth));
     }
 
     private List<CrossSellBreakdownItemDto> buildCrossSellBreakdown(List<Order> validOrders) {
