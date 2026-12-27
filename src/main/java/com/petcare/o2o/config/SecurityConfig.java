@@ -13,6 +13,9 @@ import org.springframework.context.annotation.Configuration;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
+import org.springframework.security.authorization.AuthenticatedAuthorizationManager;
+import org.springframework.security.authorization.AuthorizationDecision;
+import org.springframework.security.authorization.AuthorizationManagers;
 import org.springframework.security.config.annotation.method.configuration.EnableMethodSecurity;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configuration.EnableWebSecurity;
@@ -120,8 +123,15 @@ public class SecurityConfig {
                 .requestMatchers(HttpMethod.POST, "/api/newsletter/subscribe").permitAll()
                 .requestMatchers(HttpMethod.POST, "/api/events/batch").permitAll()
                 .requestMatchers(HttpMethod.POST, "/api/bookings/check-in").hasAnyRole("STAFF", "ADMIN")
+                .requestMatchers(HttpMethod.GET, "/api/admin/analytics/overview")
+                    .hasAnyRole("ADMIN", "ANALYTICS_VIEWER")
                 .requestMatchers("/api/admin/**").hasRole("ADMIN")
-                .anyRequest().authenticated()
+                .requestMatchers(HttpMethod.GET, "/api/auth/me").authenticated()
+                .anyRequest().access(AuthorizationManagers.allOf(
+                    AuthenticatedAuthorizationManager.authenticated(),
+                    (authentication, request) -> new AuthorizationDecision(authentication.get().getAuthorities().stream()
+                        .noneMatch(authority -> "ROLE_ANALYTICS_VIEWER".equals(authority.getAuthority())))
+                ))
             )
             .addFilterBefore(jwtAuthenticationFilter, UsernamePasswordAuthenticationFilter.class);
 

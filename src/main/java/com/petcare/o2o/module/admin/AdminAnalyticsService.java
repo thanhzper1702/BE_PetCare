@@ -112,7 +112,8 @@ public class AdminAnalyticsService {
         String range,
         String branchIdFilter,
         String utmSourceFilter,
-        String selectedMonth
+        String selectedMonth,
+        boolean includeAlertDetails
     ) {
         LocalDateTime now = LocalDateTime.now();
         LocalDateTime cutoff = resolveCutoff(range, now);
@@ -270,7 +271,8 @@ public class AdminAnalyticsService {
             cutoff,
             selectedMonth,
             branchMap,
-            now
+            now,
+            includeAlertDetails
         );
 
         AnalyticsKpisDto kpis = new AnalyticsKpisDto(
@@ -634,7 +636,8 @@ public class AdminAnalyticsService {
         LocalDateTime cutoff,
         String selectedMonth,
         Map<UUID, Branch> branchMap,
-        LocalDateTime now
+        LocalDateTime now,
+        boolean includeAlertDetails
     ) {
         int total = filteredOrders.size();
         long failedCount = filteredOrders.stream().filter(o -> "FAILED".equals(o.getStatus())).count();
@@ -723,7 +726,7 @@ public class AdminAnalyticsService {
             blockedClicks,
             authAnomalies,
             trend,
-            alerts.stream().limit(8).toList()
+            includeAlertDetails ? alerts.stream().limit(8).toList() : List.of()
         );
     }
 

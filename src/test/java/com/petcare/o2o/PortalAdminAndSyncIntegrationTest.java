@@ -1,6 +1,7 @@
 package com.petcare.o2o;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.user;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
@@ -54,6 +55,22 @@ class PortalAdminAndSyncIntegrationTest {
             .andExpect(status().isOk())
             .andReturn();
         return objectMapper.readTree(res.getResponse().getContentAsString()).get("accessToken").asText();
+    }
+
+    @Test
+    void analyticsViewerCanReadDashboardButCannotManageData() throws Exception {
+        var viewer = user("sv3-viewer").roles("ANALYTICS_VIEWER");
+        mockMvc.perform(get("/api/admin/analytics/overview").with(viewer))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.funnel.stages").isArray())
+            .andExpect(jsonPath("$.safety.recentAlerts").isEmpty());
+
+        mockMvc.perform(get("/api/admin/orders").with(viewer))
+            .andExpect(status().isForbidden());
+        mockMvc.perform(delete("/api/admin/events").with(viewer))
+            .andExpect(status().isForbidden());
+        mockMvc.perform(put("/api/auth/password").with(viewer))
+            .andExpect(status().isForbidden());
     }
 
     @Test
