@@ -19,6 +19,7 @@ import java.util.List;
 import java.util.UUID;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
@@ -50,13 +51,17 @@ public class AdminController {
     }
 
     @GetMapping("/analytics/overview")
+    @PreAuthorize("hasAnyRole('ADMIN', 'ANALYTICS_VIEWER')")
     public AdminAnalyticsOverviewDto analyticsOverview(
         @RequestParam(defaultValue = "180d") String range,
         @RequestParam(defaultValue = "ALL") String branchId,
         @RequestParam(defaultValue = "ALL") String utmSource,
-        @RequestParam(required = false) String month
+        @RequestParam(required = false) String month,
+        Authentication authentication
     ) {
-        return adminAnalyticsService.getOverview(range, branchId, utmSource, month);
+        boolean admin = authentication.getAuthorities().stream()
+            .anyMatch(authority -> "ROLE_ADMIN".equals(authority.getAuthority()));
+        return adminAnalyticsService.getOverview(range, branchId, utmSource, month, admin);
     }
 
     @GetMapping("/orders")

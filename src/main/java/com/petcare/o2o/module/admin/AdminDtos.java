@@ -197,6 +197,10 @@ public final class AdminDtos {
         List<SafetyAlertItemDto> recentAlerts
     ) {}
 
+    public record FunnelStageDto(String key, int sessions, double conversionPct, double dropOffPct) {}
+
+    public record ConversionFunnelDto(List<FunnelStageDto> stages, double overallConversionPct) {}
+
     public record AdminAnalyticsOverviewDto(
         AnalyticsKpisDto kpis,
         ActionItemsDto actionItems,
@@ -209,7 +213,8 @@ public final class AdminDtos {
         List<ClvSegmentItemDto> clvSegments,
         List<TopPerformerItemDto> topProducts,
         List<TopPerformerItemDto> topServices,
-        OperationalSafetyDto safety
+        OperationalSafetyDto safety,
+        ConversionFunnelDto funnel
     ) {}
 
     public record AdminTrackingEventDto(

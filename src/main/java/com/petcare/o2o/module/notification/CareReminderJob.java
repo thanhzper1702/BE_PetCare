@@ -77,6 +77,9 @@ public class CareReminderJob {
                 continue;
             }
 
+            if (!Boolean.TRUE.equals(user.getNotifyVaccineEmail())) {
+                continue;
+            }
             emailService.sendCareReminderEmail(
                 user.getEmail(),
                 user.getFullName(),
