@@ -4,6 +4,9 @@ import java.time.LocalDateTime;
 import java.util.List;
 import java.util.UUID;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Modifying;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
 
 public interface TrackingEventRepository extends JpaRepository<TrackingEvent, UUID> {
 
@@ -22,4 +25,8 @@ public interface TrackingEventRepository extends JpaRepository<TrackingEvent, UU
     long countByEventNameAndRefCodeAndIsSuspiciousFalse(String eventName, String refCode);
 
     long countByEventNameAndRefCode(String eventName, String refCode);
+
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query("UPDATE TrackingEvent t SET t.userId = NULL WHERE t.userId = :userId")
+    int clearUserReference(@Param("userId") UUID userId);
 }

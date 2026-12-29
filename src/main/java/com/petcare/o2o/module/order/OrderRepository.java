@@ -57,6 +57,16 @@ public interface OrderRepository extends JpaRepository<Order, UUID> {
         @Param("statuses") List<String> statuses
     );
 
+    interface UserOrderCount {
+        UUID getUserId();
+        long getOrderCount();
+    }
+
+    @Query("SELECT o.userId AS userId, COUNT(o) AS orderCount FROM Order o GROUP BY o.userId")
+    List<UserOrderCount> countOrdersByUser();
+
+    boolean existsByUserIdOrReferrerUserId(UUID userId, UUID referrerUserId);
+
     boolean existsByUserIdAndStatusIn(UUID userId, List<String> statuses);
 
     boolean existsByVoucherId(UUID voucherId);

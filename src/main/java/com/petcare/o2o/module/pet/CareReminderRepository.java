@@ -8,6 +8,8 @@ import org.springframework.data.jpa.repository.JpaRepository;
 public interface CareReminderRepository extends JpaRepository<CareReminder, UUID> {
     List<CareReminder> findByStatusAndDueDateLessThanEqual(String status, LocalDate targetDate);
 
+    boolean existsByUserId(UUID userId);
+
     boolean existsByBookingId(UUID bookingId);
 
     boolean existsByRecommendedServiceId(UUID serviceId);

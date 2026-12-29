@@ -46,6 +46,9 @@ public class User {
     @Column(name = "notify_promo_email", nullable = false)
     private Boolean notifyPromoEmail = true;
 
+    @Column(nullable = false)
+    private Boolean active = true;
+
     @Column(name = "created_at", nullable = false)
     private LocalDateTime createdAt;
 
@@ -62,6 +65,9 @@ public class User {
         }
         if (notifyPromoEmail == null) {
             notifyPromoEmail = true;
+        }
+        if (active == null) {
+            active = true;
         }
     }
 
@@ -163,5 +169,13 @@ public class User {
 
     public void setNotifyPromoEmail(Boolean notifyPromoEmail) {
         this.notifyPromoEmail = notifyPromoEmail;
+    }
+
+    public Boolean getActive() {
+        return active;
+    }
+
+    public void setActive(Boolean active) {
+        this.active = active;
     }
 }

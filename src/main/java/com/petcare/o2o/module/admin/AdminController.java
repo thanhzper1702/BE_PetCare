@@ -1,12 +1,17 @@
 package com.petcare.o2o.module.admin;
 
+import com.petcare.o2o.common.security.UserPrincipal;
 import com.petcare.o2o.module.admin.AdminDtos.AdminAnalyticsOverviewDto;
 import com.petcare.o2o.module.admin.AdminDtos.AdminOrderRecordDto;
 import com.petcare.o2o.module.admin.AdminDtos.AdminTrackingEventDto;
+import com.petcare.o2o.module.admin.AdminDtos.AdminUserDto;
+import com.petcare.o2o.module.admin.AdminDtos.CreateAdminUserRequest;
+import com.petcare.o2o.module.admin.AdminDtos.PatchAdminUserRequest;
 import com.petcare.o2o.module.admin.AdminDtos.PatchProductRequest;
 import com.petcare.o2o.module.admin.AdminDtos.PatchVoucherRequest;
 import com.petcare.o2o.module.admin.AdminDtos.ProductUpsertRequest;
 import com.petcare.o2o.module.admin.AdminDtos.ServiceUpsertRequest;
+import com.petcare.o2o.module.admin.AdminDtos.UpdateAdminUserRequest;
 import com.petcare.o2o.module.admin.AdminDtos.UpdateBookingStatusRequest;
 import com.petcare.o2o.module.admin.AdminDtos.UpdateOrderStatusRequest;
 import com.petcare.o2o.module.admin.AdminDtos.VoucherUpsertRequest;
@@ -15,11 +20,13 @@ import com.petcare.o2o.module.catalog.CatalogDtos.ProductDto;
 import com.petcare.o2o.module.order.OrderDtos.VoucherRuleDto;
 import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import jakarta.servlet.http.HttpServletRequest;
 import java.util.List;
 import java.util.UUID;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.Authentication;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
@@ -41,13 +48,16 @@ public class AdminController {
 
     private final AdminAnalyticsService adminAnalyticsService;
     private final AdminManagementService adminManagementService;
+    private final AdminUserService adminUserService;
 
     public AdminController(
         AdminAnalyticsService adminAnalyticsService,
-        AdminManagementService adminManagementService
+        AdminManagementService adminManagementService,
+        AdminUserService adminUserService
     ) {
         this.adminAnalyticsService = adminAnalyticsService;
         this.adminManagementService = adminManagementService;
+        this.adminUserService = adminUserService;
     }
 
     @GetMapping("/analytics/overview")
@@ -214,5 +224,61 @@ public class AdminController {
     @ResponseStatus(HttpStatus.NO_CONTENT)
     public void clearTrackingEvents() {
         adminManagementService.clearTrackingEvents();
+    }
+
+    @GetMapping("/users")
+    public List<AdminUserDto> listUsers(
+        @RequestParam(required = false) String search,
+        @RequestParam(required = false) String role,
+        @RequestParam(required = false) String branchId
+    ) {
+        return adminUserService.listUsers(search, role, branchId);
+    }
+
+    @PostMapping("/users")
+    @ResponseStatus(HttpStatus.CREATED)
+    public AdminUserDto createUser(
+        @RequestBody CreateAdminUserRequest request,
+        @AuthenticationPrincipal UserPrincipal actor,
+        HttpServletRequest httpRequest
+    ) {
+        UUID actorId = actor != null ? actor.getId() : null;
+        return adminUserService.createUser(request, actorId, httpRequest);
+    }
+
+    @PutMapping("/users/{id}")
+    public AdminUserDto updateUser(
+        @PathVariable UUID id,
+        @RequestBody UpdateAdminUserRequest request,
+        @AuthenticationPrincipal UserPrincipal actor,
+        HttpServletRequest httpRequest
+    ) {
+        UUID actorId = actor != null ? actor.getId() : null;
+        return adminUserService.updateUser(id, request, actorId, httpRequest);
+    }
+
+    @PatchMapping("/users/{id}")
+    public AdminUserDto patchUserStatus(
+        @PathVariable UUID id,
+        @RequestBody(required = false) PatchAdminUserRequest request,
+        @AuthenticationPrincipal UserPrincipal actor,
+        HttpServletRequest httpRequest
+    ) {
+        Boolean nextActive = (request == null || Boolean.TRUE.equals(request.toggleActive()))
+            ? null
+            : request.active();
+        UUID actorId = actor != null ? actor.getId() : null;
+        return adminUserService.patchUserStatus(id, nextActive, actorId, httpRequest);
+    }
+
+    @DeleteMapping("/users/{id}")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void deleteUser(
+        @PathVariable UUID id,
+        @AuthenticationPrincipal UserPrincipal actor,
+        HttpServletRequest httpRequest
+    ) {
+        UUID actorId = actor != null ? actor.getId() : null;
+        adminUserService.deleteUser(id, actorId, httpRequest);
     }
 }

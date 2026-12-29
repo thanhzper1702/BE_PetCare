@@ -1381,4 +1381,157 @@ class PortalAdminAndSyncIntegrationTest {
             .andExpect(jsonPath("$.reviewCount").value(0))
             .andExpect(jsonPath("$.ratingAvg").value(0.0));
     }
+
+    @Test
+    void adminUserManagementLifecycleAndGuardsWork() throws Exception {
+        String adminToken = login("admin@petcare.vn", "password123");
+        String staffToken = login("staff@petcare.vn", "password123");
+        String customerToken = login("minhanh@petcare.vn", "password123");
+
+        // Non-admin denied
+        mockMvc.perform(get("/api/admin/users")
+                .header("Authorization", "Bearer " + staffToken))
+            .andExpect(status().isForbidden());
+        mockMvc.perform(get("/api/admin/users")
+                .header("Authorization", "Bearer " + customerToken))
+            .andExpect(status().isForbidden());
+
+        // List seeded users & find admin ID + customer ID
+        MvcResult listRes = mockMvc.perform(get("/api/admin/users")
+                .header("Authorization", "Bearer " + adminToken))
+            .andExpect(status().isOk())
+            .andReturn();
+        JsonNode users = objectMapper.readTree(listRes.getResponse().getContentAsString());
+        String adminId = null;
+        String customerId = null;
+        for (JsonNode u : users) {
+            if ("admin@petcare.vn".equals(u.get("email").asText())) adminId = u.get("id").asText();
+            if ("minhanh@petcare.vn".equals(u.get("email").asText())) customerId = u.get("id").asText();
+        }
+        assertThat(adminId).isNotNull();
+        assertThat(customerId).isNotNull();
+
+        // STAFF without branchId rejected (400)
+        mockMvc.perform(post("/api/admin/users")
+                .header("Authorization", "Bearer " + adminToken)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                    {
+                      "fullName": "Nhân viên thiếu chi nhánh",
+                      "email": "nobranch@petcare.vn",
+                      "phone": "0901111222",
+                      "password": "password123",
+                      "role": "STAFF"
+                    }
+                    """))
+            .andExpect(status().isBadRequest());
+
+        // Duplicate email rejected (409)
+        mockMvc.perform(post("/api/admin/users")
+                .header("Authorization", "Bearer " + adminToken)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                    {
+                      "fullName": "Trùng email",
+                      "email": "staff@petcare.vn",
+                      "phone": "0901111222",
+                      "password": "password123",
+                      "role": "STAFF",
+                      "branchId": "br_pn"
+                    }
+                    """))
+            .andExpect(status().isConflict());
+
+        // Create STAFF assigned to Phú Nhuận (br_pn)
+        String email = "staff_pn_" + System.nanoTime() + "@petcare.vn";
+        MvcResult createRes = mockMvc.perform(post("/api/admin/users")
+                .header("Authorization", "Bearer " + adminToken)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                    {
+                      "fullName": "Lê Ngọc Thảo",
+                      "email": "%s",
+                      "phone": "0908777666",
+                      "password": "staffpass123",
+                      "role": "STAFF",
+                      "branchId": "br_pn"
+                    }
+                    """.formatted(email)))
+            .andExpect(status().isCreated())
+            .andExpect(jsonPath("$.role").value("STAFF"))
+            .andExpect(jsonPath("$.branchId").isNotEmpty())
+            .andExpect(jsonPath("$.active").value(true))
+            .andReturn();
+        String newStaffId = objectMapper.readTree(createRes.getResponse().getContentAsString()).get("id").asText();
+
+        // New staff can log in
+        login(email, "staffpass123");
+
+        // Update staff password & branch to Thủ Đức (br_td)
+        mockMvc.perform(put("/api/admin/users/" + newStaffId)
+                .header("Authorization", "Bearer " + adminToken)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                    {
+                      "fullName": "Lê Ngọc Thảo (TD)",
+                      "phone": "0908777999",
+                      "role": "STAFF",
+                      "branchId": "br_td",
+                      "newPassword": "newpass456",
+                      "active": true
+                    }
+                    """))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.fullName").value("Lê Ngọc Thảo (TD)"));
+
+        login(email, "newpass456");
+
+        // Lock user -> blocks login (401)
+        mockMvc.perform(patch("/api/admin/users/" + newStaffId)
+                .header("Authorization", "Bearer " + adminToken)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"active\": false}"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.active").value(false));
+
+        mockMvc.perform(post("/api/auth/login")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"email\":\"%s\",\"password\":\"newpass456\"}".formatted(email)))
+            .andExpect(status().isUnauthorized());
+
+        // Self-protection: cannot demote, lock or delete self (400)
+        mockMvc.perform(put("/api/admin/users/" + adminId)
+                .header("Authorization", "Bearer " + adminToken)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                    {
+                      "fullName": "Quản trị viên PetCare",
+                      "phone": "0909888999",
+                      "role": "STAFF",
+                      "branchId": "br_q1",
+                      "active": true
+                    }
+                    """))
+            .andExpect(status().isBadRequest());
+
+        mockMvc.perform(patch("/api/admin/users/" + adminId)
+                .header("Authorization", "Bearer " + adminToken)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"active\": false}"))
+            .andExpect(status().isBadRequest());
+
+        mockMvc.perform(delete("/api/admin/users/" + adminId)
+                .header("Authorization", "Bearer " + adminToken))
+            .andExpect(status().isBadRequest());
+
+        // User with orders cannot be hard-deleted (409 Conflict)
+        mockMvc.perform(delete("/api/admin/users/" + customerId)
+                .header("Authorization", "Bearer " + adminToken))
+            .andExpect(status().isConflict());
+
+        // Clean unused created staff can be deleted (204)
+        mockMvc.perform(delete("/api/admin/users/" + newStaffId)
+                .header("Authorization", "Bearer " + adminToken))
+            .andExpect(status().isNoContent());
+    }
 }
