@@ -53,15 +53,35 @@ public class AdminController {
     @GetMapping("/analytics/overview")
     @PreAuthorize("hasAnyRole('ADMIN', 'ANALYTICS_VIEWER')")
     public AdminAnalyticsOverviewDto analyticsOverview(
-        @RequestParam(defaultValue = "180d") String range,
+        @RequestParam(required = false) String periodType,
+        @RequestParam(required = false) String anchorDate,
+        @RequestParam(required = false) String startDate,
+        @RequestParam(required = false) String endDate,
+        @RequestParam(required = false) String groupBy,
+        @RequestParam(required = false) String range,
         @RequestParam(defaultValue = "ALL") String branchId,
         @RequestParam(defaultValue = "ALL") String utmSource,
+        @RequestParam(defaultValue = "ALL") String category,
+        @RequestParam(defaultValue = "ALL") String segment,
         @RequestParam(required = false) String month,
         Authentication authentication
     ) {
         boolean admin = authentication.getAuthorities().stream()
             .anyMatch(authority -> "ROLE_ADMIN".equals(authority.getAuthority()));
-        return adminAnalyticsService.getOverview(range, branchId, utmSource, month, admin);
+        return adminAnalyticsService.getOverview(
+            periodType,
+            anchorDate,
+            startDate,
+            endDate,
+            groupBy,
+            range,
+            branchId,
+            utmSource,
+            category,
+            segment,
+            month,
+            admin
+        );
     }
 
     @GetMapping("/orders")
@@ -69,9 +89,16 @@ public class AdminController {
         @RequestParam(required = false) String search,
         @RequestParam(required = false) String status,
         @RequestParam(required = false) String paymentMethod,
-        @RequestParam(required = false) String branchId
+        @RequestParam(required = false) String branchId,
+        @RequestParam(required = false) String utmSource,
+        @RequestParam(required = false) String from,
+        @RequestParam(required = false) String to,
+        @RequestParam(required = false) String segment,
+        @RequestParam(required = false) String category
     ) {
-        return adminManagementService.listOrders(search, status, paymentMethod, branchId);
+        return adminManagementService.listOrders(
+            search, status, paymentMethod, branchId, utmSource, from, to, segment, category
+        );
     }
 
     @PatchMapping("/orders/{orderId}/status")

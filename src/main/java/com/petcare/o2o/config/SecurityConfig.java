@@ -125,7 +125,7 @@ public class SecurityConfig {
                 .requestMatchers(HttpMethod.POST, "/api/newsletter/subscribe").permitAll()
                 .requestMatchers(HttpMethod.POST, "/api/events/batch").permitAll()
                 .requestMatchers(HttpMethod.POST, "/api/bookings/check-in").hasAnyRole("STAFF", "ADMIN")
-                .requestMatchers(HttpMethod.GET, "/api/admin/analytics/overview")
+                .requestMatchers(HttpMethod.GET, "/api/admin/analytics/overview", "/api/admin/analytics/revenue-target")
                     .hasAnyRole("ADMIN", "ANALYTICS_VIEWER")
                 .requestMatchers("/api/admin/**").hasRole("ADMIN")
                 .requestMatchers(HttpMethod.GET, "/api/auth/me").authenticated()

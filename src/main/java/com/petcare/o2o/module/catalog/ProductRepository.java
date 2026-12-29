@@ -9,6 +9,8 @@ import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
 public interface ProductRepository extends JpaRepository<Product, UUID>, JpaSpecificationExecutor<Product> {
+    java.util.List<Product> findByCategoryIgnoreCase(String category);
+
 
     Optional<Product> findBySlug(String slug);
 

@@ -156,11 +156,35 @@ public class AdminManagementService {
         String paymentMethod,
         String branchId
     ) {
-        List<Order> allOrders = orderRepository.findAll(Sort.by(Sort.Direction.DESC, "createdAt"));
+        return listOrders(search, status, paymentMethod, branchId, null, null, null, null, null);
+    }
+
+    @Transactional(readOnly = true)
+    public List<AdminOrderRecordDto> listOrders(
+        String search,
+        String status,
+        String paymentMethod,
+        String branchId,
+        String utmSource,
+        String fromDate,
+        String toDate,
+        String segment,
+        String category
+    ) {
+        LocalDate from = parseOptionalLocalDate(fromDate);
+        LocalDate to = parseOptionalLocalDate(toDate);
+        List<Order> allOrders = from != null && to != null
+            ? orderRepository.findByCreatedAtBetweenOrderByCreatedAtDesc(from.atStartOfDay(), to.atTime(java.time.LocalTime.MAX))
+            : orderRepository.findAll(Sort.by(Sort.Direction.DESC, "createdAt"));
         Map<UUID, Order> orderById = allOrders.stream().collect(Collectors.toMap(Order::getId, o -> o));
         Map<UUID, String> branchNameById = branchRepository.findAll().stream()
             .collect(Collectors.toMap(Branch::getId, Branch::getName));
 
+        boolean matchCategory = category != null && !category.isBlank() && !"ALL".equalsIgnoreCase(category);
+        Set<String> productIds = matchCategory ? productRepository.findByCategoryIgnoreCase(category.trim()).stream()
+            .map(p -> p.getId().toString()).collect(Collectors.toSet()) : Set.of();
+        Set<String> serviceIds = matchCategory ? petServiceRepository.findByCategoryIgnoreCase(category.trim()).stream()
+            .map(s -> s.getId().toString()).collect(Collectors.toSet()) : Set.of();
         List<OrderRecordDto> mapped = orderMapperService.toOrderRecordDtos(allOrders);
         String q = search != null ? search.trim().toLowerCase(Locale.ROOT) : "";
 
@@ -168,13 +192,33 @@ public class AdminManagementService {
             .map(dto -> toAdminOrderDto(dto, orderById.get(UUID.fromString(dto.orderId())), branchNameById))
             .filter(o -> status == null || status.isBlank() || "ALL".equalsIgnoreCase(status) || o.status().equalsIgnoreCase(status))
             .filter(o -> paymentMethod == null || paymentMethod.isBlank() || "ALL".equalsIgnoreCase(paymentMethod) || o.paymentMethod().equalsIgnoreCase(paymentMethod))
-            .filter(o -> branchId == null || branchId.isBlank() || "ALL".equalsIgnoreCase(branchId) || branchId.equals(o.branchId()))
+            .filter(o -> branchId == null || branchId.isBlank() || "ALL".equalsIgnoreCase(branchId)
+                || branchId.equals(o.branchId())
+                || (AnalyticsOrderFilters.UNASSIGNED_BRANCH.equalsIgnoreCase(branchId) && o.branchId() == null))
+            .filter(o -> utmSource == null || utmSource.isBlank() || "ALL".equalsIgnoreCase(utmSource)
+                || utmSource.equalsIgnoreCase(AnalyticsOrderFilters.normalizeUtm(o.utmSource())))
+            .filter(o -> from == null || !o.createdAt().toLocalDate().isBefore(from))
+            .filter(o -> to == null || !o.createdAt().toLocalDate().isAfter(to))
+            .filter(o -> !matchCategory || o.productItems().stream().anyMatch(it -> productIds.contains(it.productId()))
+                || o.bookings().stream().anyMatch(bk -> AnalyticsOrderFilters.includesBooking(o.status(), bk.status())
+                    && serviceIds.contains(bk.serviceId())))
+            .filter(o -> AnalyticsOrderFilters.matchesSegment(segment, orderById.get(UUID.fromString(o.orderId())).getOrderType(),
+                !o.productItems().isEmpty(), !o.bookings().isEmpty()))
             .filter(o -> q.isEmpty()
                 || o.orderCode().toLowerCase(Locale.ROOT).contains(q)
                 || o.customerName().toLowerCase(Locale.ROOT).contains(q)
                 || o.customerPhone().toLowerCase(Locale.ROOT).contains(q)
                 || o.customerEmail().toLowerCase(Locale.ROOT).contains(q))
             .toList();
+    }
+
+    private LocalDate parseOptionalLocalDate(String raw) {
+        if (raw == null || raw.isBlank()) return null;
+        try {
+            return LocalDate.parse(raw.trim());
+        } catch (DateTimeParseException ignored) {
+            return null;
+        }
     }
 
     @Transactional
@@ -543,12 +587,9 @@ public class AdminManagementService {
     }
 
     private AdminOrderRecordDto toAdminOrderDto(OrderRecordDto dto, Order ord, Map<UUID, String> branchNameById) {
-        String resolvedBranchId = null;
-        if (!dto.bookings().isEmpty()) {
-            resolvedBranchId = dto.bookings().get(0).branchId();
-        } else if (ord != null && ord.getPickupBranchId() != null) {
-            resolvedBranchId = ord.getPickupBranchId().toString();
-        }
+        String branchId = AnalyticsOrderFilters.reportingBranchForOrderDto(
+            ord == null ? null : ord.getPickupBranchId(), dto.bookings());
+        String resolvedBranchId = AnalyticsOrderFilters.UNASSIGNED_BRANCH.equals(branchId) ? null : branchId;
         String resolvedBranchName = resolvedBranchId != null
             ? branchNameById.getOrDefault(UUID.fromString(resolvedBranchId), null)
             : null;
@@ -575,7 +616,8 @@ public class AdminManagementService {
             ord != null ? ord.getCustomerEmail() : "",
             ord != null ? ord.getCustomerPhone() : "",
             resolvedBranchId,
-            resolvedBranchName
+            resolvedBranchName,
+            ord != null && ord.recognizesRevenue()
         );
     }
 

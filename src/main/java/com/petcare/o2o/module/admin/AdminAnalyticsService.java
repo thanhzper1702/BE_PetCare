@@ -1,21 +1,32 @@
 package com.petcare.o2o.module.admin;
 
+import static com.petcare.o2o.module.admin.AnalyticsOrderFilters.normalizeUtm;
+
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.petcare.o2o.module.admin.AdminDtos.ActionItemsDto;
 import com.petcare.o2o.module.admin.AdminDtos.AdminAnalyticsOverviewDto;
 import com.petcare.o2o.module.admin.AdminDtos.AnalyticsKpisDto;
+import com.petcare.o2o.module.admin.AdminDtos.BranchDistributionItemDto;
+import com.petcare.o2o.module.admin.AdminDtos.CategoryMixItemDto;
 import com.petcare.o2o.module.admin.AdminDtos.ClvSegmentItemDto;
+import com.petcare.o2o.module.admin.AdminDtos.ConversionFunnelDto;
 import com.petcare.o2o.module.admin.AdminDtos.CrossSellBreakdownItemDto;
+import com.petcare.o2o.module.admin.AdminDtos.CustomerRetentionPointDto;
+import com.petcare.o2o.module.admin.AdminDtos.FulfillmentPointDto;
 import com.petcare.o2o.module.admin.AdminDtos.HeatmapBranchDto;
 import com.petcare.o2o.module.admin.AdminDtos.MonthlyRevenuePointDto;
 import com.petcare.o2o.module.admin.AdminDtos.OperationalSafetyDto;
+import com.petcare.o2o.module.admin.AdminDtos.RevenuePointDto;
 import com.petcare.o2o.module.admin.AdminDtos.SafetyAlertItemDto;
 import com.petcare.o2o.module.admin.AdminDtos.SafetyMonthlyPointDto;
 import com.petcare.o2o.module.admin.AdminDtos.TimeSlotHeatmapCellDto;
 import com.petcare.o2o.module.admin.AdminDtos.TopPerformerItemDto;
 import com.petcare.o2o.module.admin.AdminDtos.UtmAttributionItemDto;
-import com.petcare.o2o.module.admin.AdminDtos.ConversionFunnelDto;
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import com.petcare.o2o.module.admin.AnalyticsTimeWindow.Granularity;
+import com.petcare.o2o.module.admin.AnalyticsTimeWindow.PeriodType;
+import com.petcare.o2o.module.admin.AnalyticsTimeWindow.ResolvedWindow;
+import com.petcare.o2o.module.admin.AnalyticsTimeWindow.TimeBucket;
 import com.petcare.o2o.module.auth.SecurityAuditLog;
 import com.petcare.o2o.module.auth.SecurityAuditLogRepository;
 import com.petcare.o2o.module.booking.Booking;
@@ -38,11 +49,13 @@ import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.LocalTime;
 import java.time.YearMonth;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -60,6 +73,7 @@ public class AdminAnalyticsService {
     private static final List<String> HEATMAP_SLOTS = List.of(
         "08:30", "09:30", "10:30", "13:30", "14:30", "15:30", "16:30", "18:00", "19:00"
     );
+    private static final DateTimeFormatter DATE_FMT = DateTimeFormatter.ISO_LOCAL_DATE;
     private static final DateTimeFormatter MONTH_KEY_FMT = DateTimeFormatter.ofPattern("yyyy-MM");
     private static final DateTimeFormatter HH_MM = DateTimeFormatter.ofPattern("HH:mm");
     private static final Map<String, String> UTM_LABELS = Map.of(
@@ -70,7 +84,24 @@ public class AdminAnalyticsService {
         "email", "Email Nhắc lịch",
         "direct", "Truy cập trực tiếp"
     );
-    private static final Set<String> VALID_REVENUE_STATUSES = Set.of("PAID", "PROCESSING", "COMPLETED");
+    private static final Map<String, String> CATEGORY_LABELS = Map.ofEntries(
+        Map.entry("FOOD", "Thức ăn dinh dưỡng"),
+        Map.entry("ACCESSORY", "Phụ kiện"),
+        Map.entry("HYGIENE", "Vệ sinh & Chăm sóc"),
+        Map.entry("HEALTH", "Sức khỏe thú y"),
+        Map.entry("TOY", "Đồ chơi"),
+        Map.entry("SPA", "Tắm & Thư giãn Spa"),
+        Map.entry("GROOMING", "Cắt tỉa Tạo kiểu"),
+        Map.entry("VET_CHECKUP", "Khám Thú y định kỳ"),
+        Map.entry("VACCINATION", "Tiêm phòng Vaccine"),
+        Map.entry("HOTEL", "Khách sạn Thú cưng")
+    );
+    private static final Set<String> PRODUCT_CATEGORIES = Set.of(
+        "FOOD", "ACCESSORY", "HYGIENE", "HEALTH", "TOY"
+    );
+    private static final Set<String> SERVICE_CATEGORIES = Set.of(
+        "SPA", "GROOMING", "VET_CHECKUP", "VACCINATION", "HOTEL"
+    );
 
     private final OrderRepository orderRepository;
     private final OrderItemRepository orderItemRepository;
@@ -115,68 +146,159 @@ public class AdminAnalyticsService {
         String selectedMonth,
         boolean includeAlertDetails
     ) {
-        LocalDateTime now = LocalDateTime.now();
-        LocalDateTime cutoff = resolveCutoff(range, now);
+        return getOverview(
+            null, null, null, null, null, range,
+            branchIdFilter, utmSourceFilter, "ALL", "ALL", selectedMonth, includeAlertDetails
+        );
+    }
+
+    @Transactional(readOnly = true)
+    public AdminAnalyticsOverviewDto getOverview(
+        String periodType,
+        String anchorDate,
+        String startDate,
+        String endDate,
+        String groupBy,
+        String legacyRange,
+        String branchIdFilter,
+        String utmSourceFilter,
+        String categoryFilter,
+        String segmentFilter,
+        String selectedMonth,
+        boolean includeAlertDetails
+    ) {
+        ResolvedWindow window = AnalyticsTimeWindow.resolve(
+            periodType, anchorDate, startDate, endDate, groupBy, legacyRange, selectedMonth, null
+        );
+        LocalDateTime windowStart = window.startDate().atStartOfDay();
+        LocalDateTime windowEnd = window.endDate().atTime(LocalTime.MAX);
 
         List<Branch> branches = branchRepository.findAllByOrderByCodeAsc();
         Map<UUID, Branch> branchMap = branches.stream().collect(Collectors.toMap(Branch::getId, b -> b));
+        List<Product> allProducts = productRepository.findAll();
+        Map<UUID, Product> productMap = allProducts.stream().collect(Collectors.toMap(Product::getId, p -> p));
+        List<PetService> allServices = petServiceRepository.findAll();
+        Map<UUID, PetService> serviceMap = allServices.stream().collect(Collectors.toMap(PetService::getId, s -> s));
 
-        List<Order> allOrders = orderRepository.findAll();
-        List<Booking> allBookings = bookingRepository.findAll();
+        // Only legacy clients need the six-month history. Keep live queues independent of the selected period.
+        LocalDateTime historyStart = window.previousComparisonStart();
+        if (periodType == null) {
+            LocalDateTime legacyStart = YearMonth.from(window.endDate()).minusMonths(5).atDay(1).atStartOfDay();
+            if (legacyStart.isBefore(historyStart)) historyStart = legacyStart;
+        }
+        List<Order> allOrders = orderRepository.findForAnalytics(historyStart, windowEnd);
+        List<UUID> orderIds = allOrders.stream().map(Order::getId).toList();
+        List<OrderItem> allItems = orderIds.isEmpty() ? List.of() : orderItemRepository.findByOrderIdIn(orderIds);
+        List<Booking> allBookings = orderIds.isEmpty() ? List.of() : bookingRepository.findByOrderIdIn(orderIds);
+        Map<UUID, List<OrderItem>> itemsByOrder = allItems.stream().collect(Collectors.groupingBy(OrderItem::getOrderId));
         Map<UUID, List<Booking>> bookingsByOrder = allBookings.stream().collect(Collectors.groupingBy(Booking::getOrderId));
 
         UUID resolvedBranchUuid = resolveBranchUuid(branchIdFilter, branches);
-
-        List<Order> ordersInRange = allOrders.stream()
-            .filter(o -> cutoff == null || !o.getCreatedAt().isBefore(cutoff))
-            .toList();
-
+        boolean unassignedBranch = AnalyticsOrderFilters.UNASSIGNED_BRANCH.equalsIgnoreCase(branchIdFilter);
+        String selectedBranchId = unassignedBranch ? AnalyticsOrderFilters.UNASSIGNED_BRANCH
+            : resolvedBranchUuid == null ? null : resolvedBranchUuid.toString();
+        Map<UUID, String> reportingBranches = allOrders.stream().collect(Collectors.toMap(Order::getId,
+            o -> AnalyticsOrderFilters.reportingBranch(o.getPickupBranchId(),
+                bookingsByOrder.getOrDefault(o.getId(), List.of()))));
         boolean hasUtmFilter = utmSourceFilter != null && !utmSourceFilter.isBlank() && !"ALL".equalsIgnoreCase(utmSourceFilter);
-        boolean hasMonthFilter = selectedMonth != null && !selectedMonth.isBlank();
+        String normCat = categoryFilter != null && !categoryFilter.isBlank() && !"ALL".equalsIgnoreCase(categoryFilter)
+            ? categoryFilter.trim().toUpperCase(Locale.ROOT)
+            : "ALL";
+        String normSeg = segmentFilter != null && !segmentFilter.isBlank() && !"ALL".equalsIgnoreCase(segmentFilter)
+            ? segmentFilter.trim().toUpperCase(Locale.ROOT)
+            : "ALL";
 
-        // Monthly trend orders: scoped by range + branch + utm (BEFORE selectedMonth so month bars remain clickable)
-        List<Order> rangeOrders = ordersInRange.stream()
+        AnalyticsRevenue amounts = new AnalyticsRevenue(
+            allOrders, normCat, itemsByOrder, bookingsByOrder, productMap, serviceMap
+        );
+
+        // Base filter helper (branch, utm, category, segment)
+        List<Order> ordersInWindowAll = allOrders.stream()
+            .filter(o -> !o.getCreatedAt().isBefore(windowStart) && !o.getCreatedAt().isAfter(windowEnd))
+            .toList();
+
+        List<Order> ordersAfterBranchUtmCatSeg = ordersInWindowAll.stream()
             .filter(o -> !hasUtmFilter || utmSourceFilter.equalsIgnoreCase(normalizeUtm(o.getUtmSource())))
-            .filter(o -> resolvedBranchUuid == null || orderBelongsToBranch(o, bookingsByOrder.getOrDefault(o.getId(), List.of()), resolvedBranchUuid))
+            .filter(o -> selectedBranchId == null || selectedBranchId.equals(reportingBranches.get(o.getId())))
+            .filter(o -> matchesCategory(o, normCat, itemsByOrder, bookingsByOrder, productMap, serviceMap))
+            .filter(o -> matchesSegment(o, normSeg, itemsByOrder, bookingsByOrder))
             .toList();
 
-        // Heatmap orders: scoped by range + utm + month (BEFORE branch filter so all 4 branch rows stay populated)
-        List<Order> heatmapOrders = ordersInRange.stream()
-            .filter(o -> !hasUtmFilter || utmSourceFilter.equalsIgnoreCase(normalizeUtm(o.getUtmSource())))
-            .filter(o -> !hasMonthFilter || o.getCreatedAt().format(MONTH_KEY_FMT).equals(selectedMonth))
+        List<Order> validOrders = ordersAfterBranchUtmCatSeg.stream()
+            .filter(Order::recognizesRevenue)
             .toList();
 
-        // UTM attribution orders: scoped by range + branch + month (BEFORE utm filter so channel bars remain clickable)
-        List<Order> utmBaseOrders = ordersInRange.stream()
-            .filter(o -> resolvedBranchUuid == null || orderBelongsToBranch(o, bookingsByOrder.getOrDefault(o.getId(), List.of()), resolvedBranchUuid))
-            .filter(o -> !hasMonthFilter || o.getCreatedAt().format(MONTH_KEY_FMT).equals(selectedMonth))
-            .toList();
+        // Time-bucketed revenue & channel series
+        List<RevenuePointDto> revenueSeries = buildRevenueSeries(
+            window, validOrders, itemsByOrder, bookingsByOrder, amounts
+        );
 
-        List<Order> filteredOrders = rangeOrders.stream()
-            .filter(o -> !hasMonthFilter || o.getCreatedAt().format(MONTH_KEY_FMT).equals(selectedMonth))
-            .toList();
-
-        List<Order> validOrders = filteredOrders.stream()
-            .filter(o -> VALID_REVENUE_STATUSES.contains(o.getStatus()))
-            .toList();
-
-        BigDecimal totalRevenue = validOrders.stream()
-            .map(Order::getTotalAmount)
+        // Sum revenue & orders directly from series points so chart & KPI agree 100%
+        BigDecimal totalRevenue = revenueSeries.stream()
+            .map(RevenuePointDto::revenue)
+            .filter(Objects::nonNull)
             .reduce(BigDecimal.ZERO, BigDecimal::add);
 
-        int completedOrders = (int) validOrders.stream()
-            .filter(o -> "PAID".equals(o.getStatus()) || "COMPLETED".equals(o.getStatus()))
+        BigDecimal processingOrderValue = ordersAfterBranchUtmCatSeg.stream()
+            .filter(o -> "PROCESSING".equals(o.getStatus()) && !o.recognizesRevenue())
+            .map(amounts::total)
+            .reduce(BigDecimal.ZERO, BigDecimal::add);
+        int completedOrders = (int) ordersAfterBranchUtmCatSeg.stream()
+            .filter(o -> "COMPLETED".equals(o.getStatus()))
             .count();
-        int totalOrders = filteredOrders.size();
+        int totalOrders = ordersAfterBranchUtmCatSeg.size();
         int crossSellCount = (int) validOrders.stream()
-            .filter(o -> "MIXED_CROSS_SELL".equals(o.getOrderType()))
+            .filter(o -> isCrossSellOrder(o, itemsByOrder, bookingsByOrder))
             .count();
         double crossSellRatePct = validOrders.isEmpty()
             ? 0.0
             : roundOneDecimal((crossSellCount * 100.0) / validOrders.size());
 
-        // Cross-sell breakdown & AOV lift (CROSS_SELL vs BOOKING_ONLY baseline, fallback to PRODUCT_ONLY)
-        List<CrossSellBreakdownItemDto> crossSell = buildCrossSellBreakdown(validOrders);
+        // Same elapsed point-in-time period comparison
+        BigDecimal currWindowCmpRev = allOrders.stream()
+            .filter(o -> !o.getCreatedAt().isBefore(windowStart) && !o.getCreatedAt().isAfter(window.currentComparisonEnd()))
+            .filter(Order::recognizesRevenue)
+            .filter(o -> !hasUtmFilter || utmSourceFilter.equalsIgnoreCase(normalizeUtm(o.getUtmSource())))
+            .filter(o -> selectedBranchId == null || selectedBranchId.equals(reportingBranches.get(o.getId())))
+            .filter(o -> matchesCategory(o, normCat, itemsByOrder, bookingsByOrder, productMap, serviceMap))
+            .filter(o -> matchesSegment(o, normSeg, itemsByOrder, bookingsByOrder))
+            .map(amounts::total)
+            .reduce(BigDecimal.ZERO, BigDecimal::add);
+
+        List<Order> previousOrders = allOrders.stream()
+            .filter(o -> !o.getCreatedAt().isBefore(window.previousComparisonStart()) && !o.getCreatedAt().isAfter(window.previousComparisonEnd()))
+            .filter(o -> !hasUtmFilter || utmSourceFilter.equalsIgnoreCase(normalizeUtm(o.getUtmSource())))
+            .filter(o -> selectedBranchId == null || selectedBranchId.equals(reportingBranches.get(o.getId())))
+            .filter(o -> matchesCategory(o, normCat, itemsByOrder, bookingsByOrder, productMap, serviceMap))
+            .filter(o -> matchesSegment(o, normSeg, itemsByOrder, bookingsByOrder))
+            .toList();
+        BigDecimal previousRevenue = previousOrders.stream()
+            .filter(Order::recognizesRevenue)
+            .map(amounts::total)
+            .reduce(BigDecimal.ZERO, BigDecimal::add);
+
+        Double growthPct = null;
+        if (previousRevenue.compareTo(BigDecimal.ZERO) > 0) {
+            growthPct = roundOneDecimal(
+                currWindowCmpRev.subtract(previousRevenue)
+                    .multiply(BigDecimal.valueOf(100))
+                    .divide(previousRevenue, 4, RoundingMode.HALF_UP)
+                    .doubleValue()
+            );
+        } else if (currWindowCmpRev.compareTo(BigDecimal.ZERO) == 0) {
+            growthPct = 0.0;
+        }
+
+        // Cross-sell breakdown computed BEFORE segment filter so CrossSell bars remain selectable
+        List<Order> validOrdersBeforeSegment = ordersInWindowAll.stream()
+            .filter(o -> !hasUtmFilter || utmSourceFilter.equalsIgnoreCase(normalizeUtm(o.getUtmSource())))
+            .filter(o -> selectedBranchId == null || selectedBranchId.equals(reportingBranches.get(o.getId())))
+            .filter(o -> matchesCategory(o, normCat, itemsByOrder, bookingsByOrder, productMap, serviceMap))
+            .filter(Order::recognizesRevenue)
+            .toList();
+        List<CrossSellBreakdownItemDto> crossSell = buildCrossSellBreakdown(
+            validOrdersBeforeSegment, itemsByOrder, bookingsByOrder, amounts
+        );
         BigDecimal crossSellAov = crossSell.stream()
             .filter(c -> "CROSS_SELL".equals(c.segment()))
             .map(CrossSellBreakdownItemDto::avgOrderValue)
@@ -201,84 +323,115 @@ public class AdminAnalyticsService {
             : 0.0;
 
         // CLV segments
-        List<ClvSegmentItemDto> clvSegments = buildClvSegments(validOrders, totalRevenue);
+        List<ClvSegmentItemDto> clvSegments = buildClvSegments(
+            validOrders, totalRevenue, amounts
+        );
         long uniqueCustomers = validOrders.stream().map(Order::getUserId).distinct().count();
         BigDecimal avgClv = uniqueCustomers > 0
             ? totalRevenue.divide(BigDecimal.valueOf(uniqueCustomers), 0, RoundingMode.HALF_UP)
             : BigDecimal.ZERO;
 
-        // Heatmap (cross-filter friendly: all branches populated, avgUtilizationPct scoped to selected branch)
+        // Category Mix computed BEFORE category filter so slices stay visible for cross-filtering
+        List<Order> validOrdersBeforeCat = ordersInWindowAll.stream()
+            .filter(o -> !hasUtmFilter || utmSourceFilter.equalsIgnoreCase(normalizeUtm(o.getUtmSource())))
+            .filter(o -> selectedBranchId == null || selectedBranchId.equals(reportingBranches.get(o.getId())))
+            .filter(o -> matchesSegment(o, normSeg, itemsByOrder, bookingsByOrder))
+            .filter(Order::recognizesRevenue)
+            .toList();
+        List<CategoryMixItemDto> categoryMix = buildCategoryMix(
+            validOrdersBeforeCat, itemsByOrder, bookingsByOrder, productMap, serviceMap, amounts
+        );
+
+        // Geo / Heatmap orders computed BEFORE branchId filter so all branches stay comparable
+        List<Order> ordersBeforeBranch = ordersInWindowAll.stream()
+            .filter(o -> !hasUtmFilter || utmSourceFilter.equalsIgnoreCase(normalizeUtm(o.getUtmSource())))
+            .filter(o -> matchesCategory(o, normCat, itemsByOrder, bookingsByOrder, productMap, serviceMap))
+            .filter(o -> matchesSegment(o, normSeg, itemsByOrder, bookingsByOrder))
+            .toList();
         List<HeatmapBranchDto> heatmapBranches = branches.stream()
             .map(b -> new HeatmapBranchDto(b.getId().toString(), shortenBranch(b)))
             .toList();
         List<TimeSlotHeatmapCellDto> heatmapCells = buildHeatmapCells(
-            branches, allBookings, orderByStatusMap(heatmapOrders), cutoff, now.toLocalDate(), selectedMonth
+            branches, allBookings, orderByStatusMap(ordersBeforeBranch), window.startDate(), window.endDate(), normCat, serviceMap, amounts
         );
-        List<TimeSlotHeatmapCellDto> relevantHeatmapCells = resolvedBranchUuid == null
+        List<TimeSlotHeatmapCellDto> relevantHeatmapCells = selectedBranchId == null
             ? heatmapCells
-            : heatmapCells.stream().filter(c -> resolvedBranchUuid.toString().equals(c.branchId())).toList();
+            : heatmapCells.stream().filter(c -> selectedBranchId.equals(c.branchId())).toList();
         int avgUtilizationPct = relevantHeatmapCells.isEmpty() ? 0 : (int) Math.round(
             relevantHeatmapCells.stream().mapToInt(TimeSlotHeatmapCellDto::utilizationPct).average().orElse(0)
         );
 
-        // Action items from current inventory & all orders
-        List<Product> allProducts = productRepository.findAll();
-        int processingOrders = (int) allOrders.stream().filter(o -> "PROCESSING".equals(o.getStatus())).count();
-        int pendingOrders = (int) allOrders.stream().filter(o -> "PENDING_PAYMENT".equals(o.getStatus())).count();
-        int lowStockProducts = (int) allProducts.stream().filter(p -> p.getStockQty() > 0 && p.getStockQty() <= 5).count();
-        int outOfStockProducts = (int) allProducts.stream().filter(p -> p.getStockQty() <= 0).count();
+        List<BranchDistributionItemDto> branchDistribution = buildBranchDistribution(
+            branches, ordersBeforeBranch, heatmapCells, bookingsByOrder, reportingBranches, amounts
+        );
 
-        // Monthly trend & growth comparison (respects selectedMonth drill-down)
-        List<MonthlyRevenuePointDto> monthlyTrend = buildMonthlyTrend(rangeOrders, now);
-        GrowthComparison growth = computeGrowthComparison(monthlyTrend, selectedMonth);
+        // Current real-time operational queues & inventory alerts (filtered by branch/category when active)
+        int processingOrders = (int) allOrders.stream()
+            .filter(o -> "PROCESSING".equals(o.getStatus()))
+            .filter(o -> selectedBranchId == null || selectedBranchId.equals(reportingBranches.get(o.getId())))
+            .filter(o -> matchesCategory(o, normCat, itemsByOrder, bookingsByOrder, productMap, serviceMap))
+            .count();
+        int pendingOrders = (int) allOrders.stream()
+            .filter(o -> "PENDING_PAYMENT".equals(o.getStatus()))
+            .filter(o -> selectedBranchId == null || selectedBranchId.equals(reportingBranches.get(o.getId())))
+            .filter(o -> matchesCategory(o, normCat, itemsByOrder, bookingsByOrder, productMap, serviceMap))
+            .count();
+        int lowStockProducts = (int) allProducts.stream()
+            .filter(p -> "ALL".equals(normCat) || normCat.equalsIgnoreCase(p.getCategory()))
+            .filter(p -> p.getStockQty() > 0 && p.getStockQty() <= 5)
+            .count();
+        int outOfStockProducts = (int) allProducts.stream()
+            .filter(p -> "ALL".equals(normCat) || normCat.equalsIgnoreCase(p.getCategory()))
+            .filter(p -> p.getStockQty() <= 0)
+            .count();
 
-        // UTM attribution (scoped by range & selectedMonth, before utmFilter) & Top products / services
-        List<TrackingEvent> rangeEvents = trackingEventRepository.findAll().stream()
-            .filter(e -> cutoff == null || !e.getOccurredAt().isBefore(cutoff))
+        // UTM attribution (scoped BEFORE utmFilter so channel bars stay clickable)
+        List<Order> utmBaseOrders = ordersInWindowAll.stream()
+            .filter(o -> selectedBranchId == null || selectedBranchId.equals(reportingBranches.get(o.getId())))
+            .filter(o -> matchesCategory(o, normCat, itemsByOrder, bookingsByOrder, productMap, serviceMap))
+            .filter(o -> matchesSegment(o, normSeg, itemsByOrder, bookingsByOrder))
             .toList();
-        List<TrackingEvent> scopedEvents = rangeEvents.stream()
-            .filter(e -> !hasMonthFilter || e.getOccurredAt().format(MONTH_KEY_FMT).equals(selectedMonth))
-            .toList();
-        List<TrackingEvent> branchEvents = scopedEvents;
-        if (resolvedBranchUuid != null) {
-            Branch branch = branchMap.get(resolvedBranchUuid);
-            Set<String> branchSessions = scopedEvents.stream()
-                .filter(event -> !Boolean.TRUE.equals(event.getIsSuspicious()))
-                .filter(event -> branch != null && referencesBranch(event, branch))
-                .map(TrackingEvent::getSessionId)
-                .collect(Collectors.toSet());
-            utmBaseOrders.stream().map(Order::getSessionId).filter(Objects::nonNull).forEach(branchSessions::add);
-            branchEvents = scopedEvents.stream().filter(event -> branchSessions.contains(event.getSessionId())).toList();
-        }
-        List<UtmAttributionItemDto> utmAttribution = buildUtmAttribution(utmBaseOrders, branchEvents);
-        List<TrackingEvent> funnelEvents = branchEvents.stream()
+
+        List<TrackingEvent> windowEvents = trackingEventRepository.findByOccurredAtBetween(windowStart, windowEnd);
+        List<TrackingEvent> scopedEvents = filterSessions(
+            windowEvents, utmBaseOrders, branchMap.get(resolvedBranchUuid), unassignedBranch, normCat, normSeg, allProducts, allServices
+        );
+        List<UtmAttributionItemDto> utmAttribution = buildUtmAttribution(utmBaseOrders, scopedEvents, amounts);
+        List<TrackingEvent> filteredEvents = scopedEvents.stream()
             .filter(event -> !hasUtmFilter || utmSourceFilter.equalsIgnoreCase(normalizeUtm(event.getUtmSource())))
             .toList();
-        ConversionFunnelDto funnel = ConversionFunnel.summarize(funnelEvents, filteredOrders);
+        ConversionFunnelDto funnel = ConversionFunnel.summarize(filteredEvents, ordersAfterBranchUtmCatSeg);
 
-        Set<UUID> validOrderIds = validOrders.stream().map(Order::getId).collect(Collectors.toSet());
-        List<TopPerformerItemDto> topProducts = buildTopProducts(validOrderIds, allProducts);
-        List<TopPerformerItemDto> topServices = buildTopServices(validOrderIds, allBookings);
+        // Top & Slow products/services strictly in the selected period & filters
+        List<TopPerformerItemDto> topProducts = buildProductPerformers(validOrders, allProducts, itemsByOrder, normCat, amounts, false);
+        List<TopPerformerItemDto> slowProducts = buildProductPerformers(validOrders, allProducts, itemsByOrder, normCat, amounts, true);
+        List<TopPerformerItemDto> topServices = buildServicePerformers(validOrders, allServices, bookingsByOrder, normCat, amounts, false);
+        List<TopPerformerItemDto> slowServices = buildServicePerformers(validOrders, allServices, bookingsByOrder, normCat, amounts, true);
 
-        // Operational safety (rangeEvents/rangeOrders for monthly trend, scopedEvents/filteredOrders/selectedMonth for KPIs)
+        // Fulfillment SLA aligned to window buckets
+        List<FulfillmentPointDto> fulfillmentSla = buildFulfillmentSla(window, ordersAfterBranchUtmCatSeg);
+
+        // Customer Retention aligned to elapsed window buckets
+        List<CustomerRetentionPointDto> customerRetention = buildCustomerRetention(
+            window, validOrders
+        );
+
+        // Backward-compatible monthlyTrend list
+        List<MonthlyRevenuePointDto> monthlyTrend = buildBackwardCompatibleMonthlyTrend(
+            revenueSeries, allOrders, window, selectedBranchId, reportingBranches, utmSourceFilter, hasUtmFilter, normCat, normSeg,
+            itemsByOrder, bookingsByOrder, productMap, serviceMap, amounts, periodType == null
+        );
+
         OperationalSafetyDto safety = buildOperationalSafety(
-            filteredOrders,
-            rangeOrders,
-            funnelEvents,
-            rangeEvents.stream()
-                .filter(event -> !hasUtmFilter || utmSourceFilter.equalsIgnoreCase(normalizeUtm(event.getUtmSource())))
-                .toList(),
-            cutoff,
-            selectedMonth,
-            branchMap,
-            now,
-            includeAlertDetails
+            ordersAfterBranchUtmCatSeg, previousOrders, filteredEvents, window, includeAlertDetails
         );
 
         AnalyticsKpisDto kpis = new AnalyticsKpisDto(
             totalRevenue,
-            growth.pct(),
-            growth.label(),
+            processingOrderValue,
+            previousRevenue,
+            growthPct,
+            window.comparisonLabel(),
             totalOrders,
             completedOrders,
             crossSellRatePct,
@@ -287,16 +440,19 @@ public class AdminAnalyticsService {
             avgClv
         );
         ActionItemsDto actionItems = new ActionItemsDto(
-            processingOrders,
-            pendingOrders,
-            lowStockProducts,
-            outOfStockProducts
+            processingOrders, pendingOrders, lowStockProducts, outOfStockProducts
         );
 
         return new AdminAnalyticsOverviewDto(
             kpis,
             actionItems,
             monthlyTrend,
+            revenueSeries,
+            window.periodType().name(),
+            window.anchorDate().format(DATE_FMT),
+            window.startDate().format(DATE_FMT),
+            window.endDate().format(DATE_FMT),
+            window.granularity().name(),
             utmAttribution,
             heatmapBranches,
             HEATMAP_SLOTS,
@@ -304,10 +460,258 @@ public class AdminAnalyticsService {
             crossSell,
             clvSegments,
             topProducts,
+            slowProducts,
             topServices,
+            slowServices,
+            categoryMix,
+            branchDistribution,
+            fulfillmentSla,
+            customerRetention,
             safety,
             funnel
         );
+    }
+
+    private List<RevenuePointDto> buildRevenueSeries(
+        ResolvedWindow window,
+        List<Order> validOrders,
+        Map<UUID, List<OrderItem>> itemsByOrder,
+        Map<UUID, List<Booking>> bookingsByOrder,
+        AnalyticsRevenue amounts
+    ) {
+        List<RevenuePointDto> points = new ArrayList<>();
+        BigDecimal prevElapsedRev = null;
+
+        for (TimeBucket b : window.buckets()) {
+            List<Order> bucketOrders = validOrders.stream()
+                .filter(o -> !o.getCreatedAt().isBefore(b.start()) && !o.getCreatedAt().isAfter(b.endInclusive()))
+                .toList();
+
+            boolean treatAsFuture = b.isFuture() && bucketOrders.isEmpty();
+            if (treatAsFuture) {
+                points.add(new RevenuePointDto(
+                    b.periodKey(),
+                    b.label(),
+                    b.fullLabel(),
+                    b.start().format(DateTimeFormatter.ISO_LOCAL_DATE_TIME),
+                    b.endInclusive().format(DateTimeFormatter.ISO_LOCAL_DATE_TIME),
+                    null, null, null, null, null, null, null, null, null
+                ));
+                continue;
+            }
+
+            BigDecimal rev = BigDecimal.ZERO;
+            BigDecimal prodRev = BigDecimal.ZERO;
+            BigDecimal srvRev = BigDecimal.ZERO;
+            BigDecimal vnpayRev = BigDecimal.ZERO;
+            BigDecimal storeRev = BigDecimal.ZERO;
+            int crossCount = 0;
+
+            for (Order o : bucketOrders) {
+                AnalyticsRevenue.Split split = amounts.split(o);
+                rev = rev.add(split.total());
+                prodRev = prodRev.add(split.productRevenue());
+                srvRev = srvRev.add(split.serviceRevenue());
+                if ("PAY_AT_STORE".equals(o.getPaymentMethod())) {
+                    storeRev = storeRev.add(split.total());
+                } else {
+                    vnpayRev = vnpayRev.add(split.total());
+                }
+                if (isCrossSellOrder(o, itemsByOrder, bookingsByOrder)) {
+                    crossCount += 1;
+                }
+            }
+
+            int count = bucketOrders.size();
+            BigDecimal aov = count > 0
+                ? rev.divide(BigDecimal.valueOf(count), 0, RoundingMode.HALF_UP)
+                : BigDecimal.ZERO;
+
+            Double bucketGrowth = null;
+            if (prevElapsedRev != null && prevElapsedRev.compareTo(BigDecimal.ZERO) > 0) {
+                bucketGrowth = roundOneDecimal(
+                    rev.subtract(prevElapsedRev)
+                        .multiply(BigDecimal.valueOf(100))
+                        .divide(prevElapsedRev, 4, RoundingMode.HALF_UP)
+                        .doubleValue()
+                );
+            }
+            prevElapsedRev = rev;
+
+            points.add(new RevenuePointDto(
+                b.periodKey(),
+                b.label(),
+                b.fullLabel(),
+                b.start().format(DateTimeFormatter.ISO_LOCAL_DATE_TIME),
+                b.endInclusive().format(DateTimeFormatter.ISO_LOCAL_DATE_TIME),
+                rev,
+                count,
+                prodRev,
+                srvRev,
+                vnpayRev,
+                storeRev,
+                aov,
+                crossCount,
+                bucketGrowth
+            ));
+        }
+        return points;
+    }
+
+    private List<MonthlyRevenuePointDto> buildBackwardCompatibleMonthlyTrend(
+        List<RevenuePointDto> revenueSeries,
+        List<Order> allOrders,
+        ResolvedWindow window,
+        String selectedBranchId,
+        Map<UUID, String> reportingBranches,
+        String utmSourceFilter,
+        boolean hasUtmFilter,
+        String normCat,
+        String normSeg,
+        Map<UUID, List<OrderItem>> itemsByOrder,
+        Map<UUID, List<Booking>> bookingsByOrder,
+        Map<UUID, Product> productMap,
+        Map<UUID, PetService> serviceMap,
+        AnalyticsRevenue amounts,
+        boolean legacy
+    ) {
+        if (window.granularity() == Granularity.MONTH) {
+            return revenueSeries.stream()
+                .filter(pt -> pt.revenue() != null)
+                .map(pt -> new MonthlyRevenuePointDto(
+                    pt.periodKey(),
+                    pt.label(),
+                    pt.revenue(),
+                    pt.orders() != null ? pt.orders() : 0,
+                    pt.crossSellOrders() != null ? pt.crossSellOrders() : 0,
+                    pt.avgOrderValue() != null ? pt.avgOrderValue() : BigDecimal.ZERO
+                ))
+                .toList();
+        }
+        YearMonth endYm = YearMonth.from(window.endDate());
+        Map<YearMonth, List<Order>> byMonth = new LinkedHashMap<>();
+        YearMonth first = legacy ? endYm.minusMonths(5) : YearMonth.from(window.startDate());
+        for (YearMonth ym = first; !ym.isAfter(endYm); ym = ym.plusMonths(1)) {
+            byMonth.put(ym, new ArrayList<>());
+        }
+        for (Order o : allOrders) {
+            if (!o.recognizesRevenue()) continue;
+            if (!legacy && (o.getCreatedAt().toLocalDate().isBefore(window.startDate()) || o.getCreatedAt().toLocalDate().isAfter(window.endDate()))) continue;
+            if (hasUtmFilter && !utmSourceFilter.equalsIgnoreCase(normalizeUtm(o.getUtmSource()))) continue;
+            if (selectedBranchId != null && !selectedBranchId.equals(reportingBranches.get(o.getId()))) continue;
+            if (!matchesCategory(o, normCat, itemsByOrder, bookingsByOrder, productMap, serviceMap)) continue;
+            if (!matchesSegment(o, normSeg, itemsByOrder, bookingsByOrder)) continue;
+            YearMonth ym = YearMonth.from(o.getCreatedAt());
+            if (byMonth.containsKey(ym)) {
+                byMonth.get(ym).add(o);
+            }
+        }
+        return byMonth.entrySet().stream()
+            .map(e -> {
+                YearMonth ym = e.getKey();
+                List<Order> list = e.getValue();
+                BigDecimal rev = list.stream()
+                    .map(amounts::total)
+                    .reduce(BigDecimal.ZERO, BigDecimal::add);
+                int cross = (int) list.stream().filter(o -> isCrossSellOrder(o, itemsByOrder, bookingsByOrder)).count();
+                BigDecimal aov = list.isEmpty() ? BigDecimal.ZERO : rev.divide(BigDecimal.valueOf(list.size()), 0, RoundingMode.HALF_UP);
+                return new MonthlyRevenuePointDto(
+                    ym.format(MONTH_KEY_FMT),
+                    String.format("Thg %02d/%02d", ym.getMonthValue(), ym.getYear() % 100),
+                    rev,
+                    list.size(),
+                    cross,
+                    aov
+                );
+            })
+            .toList();
+    }
+
+    private boolean matchesCategory(
+        Order ord,
+        String normCat,
+        Map<UUID, List<OrderItem>> itemsByOrder,
+        Map<UUID, List<Booking>> bookingsByOrder,
+        Map<UUID, Product> productMap,
+        Map<UUID, PetService> serviceMap
+    ) {
+        if ("ALL".equals(normCat)) return true;
+        if (PRODUCT_CATEGORIES.contains(normCat)) {
+            return itemsByOrder.getOrDefault(ord.getId(), List.of()).stream().anyMatch(it -> {
+                Product p = productMap.get(it.getProductId());
+                return p != null && normCat.equalsIgnoreCase(p.getCategory());
+            });
+        }
+        if (SERVICE_CATEGORIES.contains(normCat)) {
+            return bookingsByOrder.getOrDefault(ord.getId(), List.of()).stream().anyMatch(bk -> {
+                if (!AnalyticsOrderFilters.includesBooking(ord.getStatus(), bk.getStatus())) return false;
+                PetService s = serviceMap.get(bk.getServiceId());
+                return s != null && normCat.equalsIgnoreCase(s.getCategory());
+            });
+        }
+        return true;
+    }
+
+    private boolean matchesSegment(
+        Order ord,
+        String normSeg,
+        Map<UUID, List<OrderItem>> itemsByOrder,
+        Map<UUID, List<Booking>> bookingsByOrder
+    ) {
+        return AnalyticsOrderFilters.matchesSegment(normSeg, ord.getOrderType(),
+            !itemsByOrder.getOrDefault(ord.getId(), List.of()).isEmpty(),
+            !bookingsByOrder.getOrDefault(ord.getId(), List.of()).isEmpty());
+    }
+
+    private boolean isCrossSellOrder(
+        Order ord,
+        Map<UUID, List<OrderItem>> itemsByOrder,
+        Map<UUID, List<Booking>> bookingsByOrder
+    ) {
+        return matchesSegment(ord, "CROSS_SELL", itemsByOrder, bookingsByOrder);
+    }
+
+    // Keep the entire session, including page views that carry no category or branch themselves.
+    private List<TrackingEvent> filterSessions(
+        List<TrackingEvent> events, List<Order> matchingOrders, Branch branch, boolean unassignedBranch,
+        String category, String segment,
+        List<Product> products, List<PetService> services
+    ) {
+        if (!unassignedBranch && branch == null && "ALL".equals(category) && "ALL".equals(segment)) return events;
+        Set<String> orderSessions = matchingOrders.stream().map(Order::getSessionId)
+            .filter(id -> id != null && !id.isBlank()).collect(Collectors.toSet());
+        // Order type and lack of an assigned branch are only known after checkout.
+        if (unassignedBranch || !"ALL".equals(segment)) {
+            return events.stream().filter(e -> orderSessions.contains(e.getSessionId())).toList();
+        }
+        Set<String> productIds = new HashSet<>();
+        Set<String> serviceIds = new HashSet<>();
+        for (Product p : products) {
+            if (category.equalsIgnoreCase(p.getCategory())) {
+                productIds.add(p.getId().toString());
+                if (p.getCode() != null) productIds.add(p.getCode());
+            }
+        }
+        for (PetService s : services) {
+            if (category.equalsIgnoreCase(s.getCategory())) {
+                serviceIds.add(s.getId().toString());
+                if (s.getCode() != null) serviceIds.add(s.getCode());
+            }
+        }
+        Set<String> branchSessions = new HashSet<>(orderSessions);
+        Set<String> categorySessions = new HashSet<>(orderSessions);
+        for (TrackingEvent e : events) {
+            if (Boolean.TRUE.equals(e.getIsSuspicious()) || e.getSessionId() == null || e.getSessionId().isBlank()) continue;
+            if (branch != null && referencesBranch(e, branch)) branchSessions.add(e.getSessionId());
+            if (("PRODUCT".equalsIgnoreCase(e.getEntityType()) && productIds.contains(e.getEntityId()))
+                || ("SERVICE".equalsIgnoreCase(e.getEntityType()) && serviceIds.contains(e.getEntityId()))) {
+                categorySessions.add(e.getSessionId());
+            }
+        }
+        return events.stream()
+            .filter(e -> branch == null || branchSessions.contains(e.getSessionId()))
+            .filter(e -> "ALL".equals(category) || categorySessions.contains(e.getSessionId()))
+            .toList();
     }
 
     private boolean referencesBranch(TrackingEvent event, Branch branch) {
@@ -321,16 +725,6 @@ public class AdminAnalyticsService {
             }
         }
         return branch.getId().toString().equals(reference) || branch.getCode().equals(reference);
-    }
-
-    private LocalDateTime resolveCutoff(String range, LocalDateTime now) {
-        if (range == null || "all".equalsIgnoreCase(range)) return null;
-        return switch (range) {
-            case "30d" -> now.toLocalDate().minusDays(30).atStartOfDay();
-            case "90d" -> now.toLocalDate().minusDays(90).atStartOfDay();
-            case "180d" -> now.toLocalDate().minusDays(180).atStartOfDay();
-            default -> now.toLocalDate().minusDays(180).atStartOfDay();
-        };
     }
 
     private UUID resolveBranchUuid(String branchIdFilter, List<Branch> branches) {
@@ -348,102 +742,52 @@ public class AdminAnalyticsService {
         }
     }
 
-    private boolean orderBelongsToBranch(Order o, List<Booking> bookings, UUID branchId) {
-        if (branchId.equals(o.getPickupBranchId())) return true;
-        return bookings.stream().anyMatch(b -> branchId.equals(b.getBranchId()));
-    }
-
     private Map<UUID, Order> orderByStatusMap(List<Order> orders) {
         return orders.stream().collect(Collectors.toMap(Order::getId, o -> o));
     }
 
     private String shortenBranch(Branch b) {
+        if (b.getName().contains("Quận 1")) return "Q.1 · HCM";
+        if (b.getName().contains("Phú Nhuận")) return "Phú Nhuận · HCM";
+        if (b.getName().contains("Thủ Đức")) return "Thủ Đức · HCM";
+        if (b.getName().contains("Cầu Giấy")) return "Cầu Giấy · HN";
         return b.getDistrict() != null && !b.getDistrict().isBlank() ? b.getDistrict() : b.getName();
     }
 
-    private List<MonthlyRevenuePointDto> buildMonthlyTrend(List<Order> rangeOrders, LocalDateTime now) {
-        Map<YearMonth, List<Order>> byMonth = new LinkedHashMap<>();
-        YearMonth current = YearMonth.from(now);
-        for (int i = 5; i >= 0; i--) {
-            byMonth.put(current.minusMonths(i), new ArrayList<>());
-        }
-        for (Order o : rangeOrders) {
-            if (!VALID_REVENUE_STATUSES.contains(o.getStatus())) continue;
-            YearMonth ym = YearMonth.from(o.getCreatedAt());
-            byMonth.computeIfAbsent(ym, k -> new ArrayList<>()).add(o);
-        }
-        return byMonth.entrySet().stream()
-            .sorted(Map.Entry.comparingByKey())
-            .map(e -> {
-                YearMonth ym = e.getKey();
-                List<Order> list = e.getValue();
-                BigDecimal rev = list.stream().map(Order::getTotalAmount).reduce(BigDecimal.ZERO, BigDecimal::add);
-                int cross = (int) list.stream().filter(o -> "MIXED_CROSS_SELL".equals(o.getOrderType())).count();
-                BigDecimal aov = list.isEmpty()
-                    ? BigDecimal.ZERO
-                    : rev.divide(BigDecimal.valueOf(list.size()), 0, RoundingMode.HALF_UP);
-                String label = String.format("Thg %02d/%02d", ym.getMonthValue(), ym.getYear() % 100);
-                return new MonthlyRevenuePointDto(ym.format(MONTH_KEY_FMT), label, rev, list.size(), cross, aov);
-            })
-            .toList();
-    }
-
-    private record GrowthComparison(double pct, String label) {}
-
-    private GrowthComparison computeGrowthComparison(List<MonthlyRevenuePointDto> trend, String selectedMonth) {
-        if (trend.size() < 2) {
-            return new GrowthComparison(0.0, "Kỳ hiện tại");
-        }
-        int curIdx = trend.size() - 1;
-        if (selectedMonth != null && !selectedMonth.isBlank()) {
-            for (int i = 0; i < trend.size(); i++) {
-                if (selectedMonth.equals(trend.get(i).monthKey())) {
-                    curIdx = i;
-                    break;
-                }
-            }
-            if (curIdx == 0) {
-                return new GrowthComparison(0.0, "Tháng đầu kỳ (" + trend.get(0).label() + ")");
-            }
-        }
-        MonthlyRevenuePointDto curr = trend.get(curIdx);
-        MonthlyRevenuePointDto prev = trend.get(curIdx - 1);
-        String label = curr.label() + " so với " + prev.label();
-        if (prev.revenue().compareTo(BigDecimal.ZERO) <= 0) {
-            return new GrowthComparison(curr.revenue().compareTo(BigDecimal.ZERO) > 0 ? 100.0 : 0.0, label);
-        }
-        double pct = roundOneDecimal(
-            curr.revenue().subtract(prev.revenue())
-                .multiply(BigDecimal.valueOf(100))
-                .divide(prev.revenue(), 4, RoundingMode.HALF_UP)
-                .doubleValue()
-        );
-        return new GrowthComparison(pct, label);
-    }
-
-    private List<UtmAttributionItemDto> buildUtmAttribution(List<Order> orders, List<TrackingEvent> events) {
+    private List<UtmAttributionItemDto> buildUtmAttribution(
+        List<Order> orders,
+        List<TrackingEvent> events,
+        AnalyticsRevenue amounts
+    ) {
         Map<String, List<Order>> validByUtm = orders.stream()
-            .filter(o -> VALID_REVENUE_STATUSES.contains(o.getStatus()))
+            .filter(Order::recognizesRevenue)
             .collect(Collectors.groupingBy(o -> normalizeUtm(o.getUtmSource())));
-        Map<String, Long> viewsByUtm = events.stream()
+        Map<String, Set<String>> sessions = events.stream()
             .filter(e -> !Boolean.TRUE.equals(e.getIsSuspicious()))
-            .collect(Collectors.groupingBy(e -> normalizeUtm(e.getUtmSource()), Collectors.counting()));
+            .filter(e -> e.getSessionId() != null && !e.getSessionId().isBlank())
+            .collect(Collectors.groupingBy(e -> normalizeUtm(e.getUtmSource()),
+                Collectors.mapping(TrackingEvent::getSessionId, Collectors.toSet())));
 
-        List<String> keys = new ArrayList<>(List.of("facebook", "google_seo", "tiktok", "affiliate", "email", "direct"));
-        for (String k : validByUtm.keySet()) {
-            if (!keys.contains(k)) keys.add(k);
-        }
+        Set<String> keys = new java.util.LinkedHashSet<>(List.of("facebook", "google_seo", "tiktok", "affiliate", "email", "direct"));
+        keys.addAll(validByUtm.keySet());
+        keys.addAll(sessions.keySet());
 
         return keys.stream()
             .map(src -> {
                 List<Order> list = validByUtm.getOrDefault(src, List.of());
-                BigDecimal rev = list.stream().map(Order::getTotalAmount).reduce(BigDecimal.ZERO, BigDecimal::add);
-                int visits = (int) Math.max(list.size(), viewsByUtm.getOrDefault(src, 0L));
-                double cr = visits > 0 ? roundOneDecimal((list.size() * 100.0) / visits) : 0.0;
+                BigDecimal rev = list.stream()
+                    .map(amounts::total)
+                    .reduce(BigDecimal.ZERO, BigDecimal::add);
+                Set<String> channelSessions = sessions.getOrDefault(src, Set.of());
+                int visits = channelSessions.size();
+                int converted = (int) list.stream().map(Order::getSessionId)
+                    .filter(Objects::nonNull).filter(channelSessions::contains).distinct().count();
+                double cr = visits == 0 ? 0.0 : roundOneDecimal(converted * 100.0 / visits);
                 return new UtmAttributionItemDto(
                     src,
                     UTM_LABELS.getOrDefault(src, src),
                     visits,
+                    converted,
                     list.size(),
                     rev,
                     cr
@@ -453,28 +797,28 @@ public class AdminAnalyticsService {
             .toList();
     }
 
-    private String normalizeUtm(String raw) {
-        if (raw == null || raw.isBlank()) return "direct";
-        return raw.trim().toLowerCase(Locale.ROOT);
-    }
-
     private List<TimeSlotHeatmapCellDto> buildHeatmapCells(
         List<Branch> branches,
         List<Booking> allBookings,
-        Map<UUID, Order> validFilterOrders,
-        LocalDateTime cutoff,
+        Map<UUID, Order> scopedOrders,
+        LocalDate startDate,
         LocalDate endDate,
-        String selectedMonth
+        String normCat,
+        Map<UUID, PetService> serviceMap,
+        AnalyticsRevenue amounts
     ) {
-        List<BranchTimeSlot> allSlots = slotRepository.findAll();
+        List<BranchTimeSlot> allSlots = slotRepository.findBySlotDateBetween(startDate, endDate);
         Map<String, List<BranchTimeSlot>> slotsByBranchTime = allSlots.stream()
-            .filter(slot -> isInHeatmapPeriod(slot.getSlotDate(), cutoff, endDate, selectedMonth))
             .collect(Collectors.groupingBy(s -> s.getBranchId() + "_" + s.getStartTime().format(HH_MM)));
 
         Map<String, List<Booking>> bookingsByBranchTime = allBookings.stream()
             .filter(b -> !"CANCELLED".equals(b.getStatus()))
-            .filter(b -> validFilterOrders.containsKey(b.getOrderId()))
-            .filter(b -> isInHeatmapPeriod(b.getBookingDate(), cutoff, endDate, selectedMonth))
+            .filter(b -> scopedOrders.containsKey(b.getOrderId()))
+            .filter(b -> {
+                if ("ALL".equals(normCat) || !SERVICE_CATEGORIES.contains(normCat)) return true;
+                PetService s = serviceMap.get(b.getServiceId());
+                return s != null && normCat.equalsIgnoreCase(s.getCategory());
+            })
             .collect(Collectors.groupingBy(b -> b.getBranchId() + "_" + b.getStartTime().format(HH_MM)));
 
         List<TimeSlotHeatmapCellDto> cells = new ArrayList<>();
@@ -486,9 +830,11 @@ public class AdminAnalyticsService {
                 List<Booking> bks = bookingsByBranchTime.getOrDefault(key, List.of());
                 int capacity = slots.stream().mapToInt(BranchTimeSlot::getMaxCapacity).sum();
                 int booked = bks.size();
-                int pct = capacity > 0 ? Math.min(100, Math.round((booked * 100f) / capacity)) : 0;
+                int effectiveCap = capacity > 0 ? capacity : Math.max(4, booked);
+                int pct = capacity > 0 ? Math.min(100, Math.round((booked * 100f) / capacity)) : (booked > 0 ? Math.min(100, Math.round((booked * 100f) / effectiveCap)) : 0);
                 BigDecimal rev = bks.stream()
-                    .map(Booking::getServicePriceSnapshot)
+                    .filter(bk -> scopedOrders.get(bk.getOrderId()).recognizesRevenue())
+                    .map(amounts::service)
                     .reduce(BigDecimal.ZERO, BigDecimal::add);
                 cells.add(new TimeSlotHeatmapCellDto(
                     b.getId().toString(),
@@ -504,32 +850,179 @@ public class AdminAnalyticsService {
         return cells;
     }
 
-    private boolean isInHeatmapPeriod(LocalDate date, LocalDateTime cutoff, LocalDate endDate, String selectedMonth) {
-        return !date.isAfter(endDate) && (cutoff == null || !date.isBefore(cutoff.toLocalDate()))
-            && (selectedMonth == null || selectedMonth.isBlank() || date.format(MONTH_KEY_FMT).equals(selectedMonth));
+    private List<CategoryMixItemDto> buildCategoryMix(
+        List<Order> validOrders,
+        Map<UUID, List<OrderItem>> itemsByOrder,
+        Map<UUID, List<Booking>> bookingsByOrder,
+        Map<UUID, Product> productMap,
+        Map<UUID, PetService> serviceMap,
+        AnalyticsRevenue amounts
+    ) {
+        record CatAccum(String kind, int units, BigDecimal revenue) {}
+        Map<String, CatAccum> map = new HashMap<>();
+
+        for (Order o : validOrders) {
+            for (OrderItem it : itemsByOrder.getOrDefault(o.getId(), List.of())) {
+                Product p = productMap.get(it.getProductId());
+                String catKey = p != null ? p.getCategory() : "ACCESSORY";
+                BigDecimal line = amounts.product(it);
+                CatAccum cur = map.getOrDefault(catKey, new CatAccum("PRODUCT", 0, BigDecimal.ZERO));
+                map.put(catKey, new CatAccum("PRODUCT", cur.units() + it.getQuantity(), cur.revenue().add(line)));
+            }
+            for (Booking bk : bookingsByOrder.getOrDefault(o.getId(), List.of())) {
+                if ("CANCELLED".equals(bk.getStatus())) continue;
+                PetService s = serviceMap.get(bk.getServiceId());
+                String catKey = s != null ? s.getCategory() : "SPA";
+                CatAccum cur = map.getOrDefault(catKey, new CatAccum("SERVICE", 0, BigDecimal.ZERO));
+                map.put(catKey, new CatAccum("SERVICE", cur.units() + 1, cur.revenue().add(amounts.service(bk))));
+            }
+        }
+
+        BigDecimal total = map.values().stream()
+            .map(CatAccum::revenue)
+            .reduce(BigDecimal.ZERO, BigDecimal::add);
+
+        return map.entrySet().stream()
+            .sorted(Map.Entry.<String, CatAccum>comparingByValue(Comparator.comparing(CatAccum::revenue)).reversed())
+            .map(e -> {
+                CatAccum v = e.getValue();
+                double share = total.compareTo(BigDecimal.ZERO) > 0
+                    ? roundOneDecimal(v.revenue().multiply(BigDecimal.valueOf(100)).divide(total, 4, RoundingMode.HALF_UP).doubleValue())
+                    : 0.0;
+                return new CategoryMixItemDto(
+                    e.getKey(),
+                    CATEGORY_LABELS.getOrDefault(e.getKey(), e.getKey()),
+                    v.kind(),
+                    v.units(),
+                    v.revenue(),
+                    share
+                );
+            })
+            .toList();
     }
 
-    private List<CrossSellBreakdownItemDto> buildCrossSellBreakdown(List<Order> validOrders) {
+    private List<BranchDistributionItemDto> buildBranchDistribution(
+        List<Branch> branches,
+        List<Order> ordersBeforeBranch,
+        List<TimeSlotHeatmapCellDto> heatmapCells,
+        Map<UUID, List<Booking>> bookingsByOrder,
+        Map<UUID, String> reportingBranches,
+        AnalyticsRevenue amounts
+    ) {
+        Map<UUID, int[]> utilByBranch = new HashMap<>();
+        for (TimeSlotHeatmapCellDto cell : heatmapCells) {
+            UUID bId = UUID.fromString(cell.branchId());
+            int[] arr = utilByBranch.computeIfAbsent(bId, k -> new int[]{0, 0});
+            arr[0] += cell.utilizationPct();
+            arr[1] += 1;
+        }
+
+        record BranchStats(int orders, int bookings, BigDecimal rev, BigDecimal prodRev, BigDecimal srvRev) {}
+        Map<String, BranchStats> statsMap = new HashMap<>();
+        for (Order o : ordersBeforeBranch) {
+            if (!o.recognizesRevenue()) continue;
+            List<Booking> bks = bookingsByOrder.getOrDefault(o.getId(), List.of());
+            String targetBranch = reportingBranches.get(o.getId());
+            AnalyticsRevenue.Split split = amounts.split(o);
+            int bkCount = (int) bks.stream().filter(b -> !"CANCELLED".equals(b.getStatus())).count();
+            BranchStats cur = statsMap.getOrDefault(targetBranch, new BranchStats(0, 0, BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO));
+            statsMap.put(targetBranch, new BranchStats(
+                cur.orders() + 1,
+                cur.bookings() + bkCount,
+                cur.rev().add(split.total()),
+                cur.prodRev().add(split.productRevenue()),
+                cur.srvRev().add(split.serviceRevenue())
+            ));
+        }
+
+        BigDecimal totalRev = statsMap.values().stream()
+            .map(BranchStats::rev)
+            .reduce(BigDecimal.ZERO, BigDecimal::add);
+
+        BranchStats empty = new BranchStats(0, 0, BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO);
+        List<BranchDistributionItemDto> result = new ArrayList<>(branches.stream()
+            .map(br -> {
+                BranchStats s = statsMap.getOrDefault(br.getId().toString(), empty);
+                int[] util = utilByBranch.getOrDefault(br.getId(), new int[]{0, 0});
+                int avgUtil = util[1] > 0 ? Math.round((float) util[0] / util[1]) : 0;
+                double share = totalRev.compareTo(BigDecimal.ZERO) > 0
+                    ? roundOneDecimal(s.rev().multiply(BigDecimal.valueOf(100)).divide(totalRev, 4, RoundingMode.HALF_UP).doubleValue())
+                    : 0.0;
+                return new BranchDistributionItemDto(
+                    br.getId().toString(),
+                    br.getName(),
+                    shortenBranch(br),
+                    br.getCity(),
+                    br.getDistrict(),
+                    br.getLat() != null ? br.getLat() : 10.7769,
+                    br.getLng() != null ? br.getLng() : 106.6951,
+                    s.orders(),
+                    s.bookings(),
+                    s.rev(),
+                    s.prodRev(),
+                    s.srvRev(),
+                    avgUtil,
+                    share
+                );
+            })
+            .sorted(Comparator.comparing(BranchDistributionItemDto::revenue).reversed())
+            .toList());
+
+        BranchStats unassigned = statsMap.getOrDefault(AnalyticsOrderFilters.UNASSIGNED_BRANCH, empty);
+        double share = totalRev.signum() > 0
+            ? roundOneDecimal(unassigned.rev().multiply(BigDecimal.valueOf(100))
+                .divide(totalRev, 4, RoundingMode.HALF_UP).doubleValue())
+            : 0.0;
+        result.add(new BranchDistributionItemDto(
+            AnalyticsOrderFilters.UNASSIGNED_BRANCH, "Chưa gắn chi nhánh", "Chưa gắn chi nhánh", "", "",
+            null, null, unassigned.orders(), 0, unassigned.rev(), unassigned.prodRev(), unassigned.srvRev(), 0, share
+        ));
+        return result;
+    }
+
+    private List<CrossSellBreakdownItemDto> buildCrossSellBreakdown(
+        List<Order> validOrders,
+        Map<UUID, List<OrderItem>> itemsByOrder,
+        Map<UUID, List<Booking>> bookingsByOrder,
+        AnalyticsRevenue amounts
+    ) {
         int total = validOrders.size();
+        List<Order> cross = new ArrayList<>();
+        List<Order> bookOnly = new ArrayList<>();
+        List<Order> prodOnly = new ArrayList<>();
+        for (Order o : validOrders) {
+            if (isCrossSellOrder(o, itemsByOrder, bookingsByOrder)) cross.add(o);
+            else if (!bookingsByOrder.getOrDefault(o.getId(), List.of()).isEmpty()) bookOnly.add(o);
+            else prodOnly.add(o);
+        }
         return List.of(
-            buildCrossSegment("CROSS_SELL", "Đơn Cross-sell (Dịch vụ + SP)",
-                validOrders.stream().filter(o -> "MIXED_CROSS_SELL".equals(o.getOrderType())).toList(), total),
-            buildCrossSegment("BOOKING_ONLY", "Đơn chỉ đặt dịch vụ",
-                validOrders.stream().filter(o -> "BOOKING_ONLY".equals(o.getOrderType())).toList(), total),
-            buildCrossSegment("PRODUCT_ONLY", "Đơn chỉ mua sản phẩm",
-                validOrders.stream().filter(o -> "PRODUCT_ONLY".equals(o.getOrderType())).toList(), total)
+            buildCrossSegment("CROSS_SELL", "Cross-sell (Spa + Phụ kiện)", cross, total, amounts),
+            buildCrossSegment("BOOKING_ONLY", "Chỉ đặt lịch dịch vụ", bookOnly, total, amounts),
+            buildCrossSegment("PRODUCT_ONLY", "Chỉ mua phụ kiện/thức ăn", prodOnly, total, amounts)
         );
     }
 
-    private CrossSellBreakdownItemDto buildCrossSegment(String seg, String label, List<Order> list, int total) {
+    private CrossSellBreakdownItemDto buildCrossSegment(
+        String seg,
+        String label,
+        List<Order> list,
+        int total,
+        AnalyticsRevenue amounts
+    ) {
         int count = list.size();
         double share = total > 0 ? roundOneDecimal((count * 100.0) / total) : 0.0;
-        BigDecimal sum = list.stream().map(Order::getTotalAmount).reduce(BigDecimal.ZERO, BigDecimal::add);
+        BigDecimal sum = list.stream()
+            .map(amounts::total)
+            .reduce(BigDecimal.ZERO, BigDecimal::add);
         BigDecimal aov = count > 0 ? sum.divide(BigDecimal.valueOf(count), 0, RoundingMode.HALF_UP) : BigDecimal.ZERO;
         return new CrossSellBreakdownItemDto(seg, label, count, sum, share, aov);
     }
 
-    private List<ClvSegmentItemDto> buildClvSegments(List<Order> validOrders, BigDecimal totalRevenue) {
+    private List<ClvSegmentItemDto> buildClvSegments(
+        List<Order> validOrders,
+        BigDecimal totalRevenue,
+        AnalyticsRevenue amounts
+    ) {
         Map<UUID, List<Order>> byUser = validOrders.stream().collect(Collectors.groupingBy(Order::getUserId));
         Map<String, List<List<Order>>> tiers = new LinkedHashMap<>();
         tiers.put("Mới (1 đơn)", new ArrayList<>());
@@ -551,7 +1044,7 @@ public class AdminAnalyticsService {
                 int count = custs.size();
                 BigDecimal segRev = custs.stream()
                     .flatMap(List::stream)
-                    .map(Order::getTotalAmount)
+                    .map(amounts::total)
                     .reduce(BigDecimal.ZERO, BigDecimal::add);
                 BigDecimal avg = count > 0 ? segRev.divide(BigDecimal.valueOf(count), 0, RoundingMode.HALF_UP) : BigDecimal.ZERO;
                 double share = totalRevenue.compareTo(BigDecimal.ZERO) > 0
@@ -562,122 +1055,193 @@ public class AdminAnalyticsService {
             .toList();
     }
 
-    private List<TopPerformerItemDto> buildTopProducts(Set<UUID> validOrderIds, List<Product> allProducts) {
-        if (validOrderIds.isEmpty()) return List.of();
-        Map<UUID, String> prodNames = allProducts.stream().collect(Collectors.toMap(Product::getId, Product::getName));
-        List<OrderItem> items = orderItemRepository.findByOrderIdIn(new ArrayList<>(validOrderIds));
+    private List<TopPerformerItemDto> buildProductPerformers(
+        List<Order> validOrders,
+        List<Product> allProducts,
+        Map<UUID, List<OrderItem>> itemsByOrder,
+        String normCat,
+        AnalyticsRevenue amounts,
+        boolean slowMode
+    ) {
+        List<Product> scopedCatalog = allProducts.stream()
+            .filter(p -> "ALL".equals(normCat) || (PRODUCT_CATEGORIES.contains(normCat) && normCat.equalsIgnoreCase(p.getCategory())))
+            .toList();
 
         Map<UUID, Integer> units = new HashMap<>();
         Map<UUID, BigDecimal> revs = new HashMap<>();
-        BigDecimal totalProdRev = BigDecimal.ZERO;
-        for (OrderItem it : items) {
-            units.merge(it.getProductId(), it.getQuantity(), Integer::sum);
-            BigDecimal lineRev = it.getUnitPriceSnapshot().multiply(BigDecimal.valueOf(it.getQuantity()));
-            revs.merge(it.getProductId(), lineRev, BigDecimal::add);
-            totalProdRev = totalProdRev.add(lineRev);
+        for (Product p : scopedCatalog) {
+            units.put(p.getId(), 0);
+            revs.put(p.getId(), BigDecimal.ZERO);
         }
-        final BigDecimal denom = totalProdRev;
-        return revs.entrySet().stream()
-            .sorted(Map.Entry.<UUID, BigDecimal>comparingByValue().reversed())
+        for (Order o : validOrders) {
+            for (OrderItem it : itemsByOrder.getOrDefault(o.getId(), List.of())) {
+                if (!units.containsKey(it.getProductId())) continue;
+                units.merge(it.getProductId(), it.getQuantity(), Integer::sum);
+                BigDecimal lineRev = amounts.product(it);
+                revs.merge(it.getProductId(), lineRev, BigDecimal::add);
+            }
+        }
+        BigDecimal totalProdRev = revs.values().stream().reduce(BigDecimal.ZERO, BigDecimal::add);
+        Comparator<Product> comparator = slowMode
+            ? Comparator.comparingInt((Product p) -> units.getOrDefault(p.getId(), 0))
+                .thenComparing(p -> revs.getOrDefault(p.getId(), BigDecimal.ZERO))
+                .thenComparingInt(Product::getStockQty)
+            : Comparator.comparing((Product p) -> revs.getOrDefault(p.getId(), BigDecimal.ZERO)).reversed()
+                .thenComparing(Comparator.comparingInt((Product p) -> units.getOrDefault(p.getId(), 0)).reversed());
+
+        return scopedCatalog.stream()
+            .filter(p -> slowMode || units.getOrDefault(p.getId(), 0) > 0)
+            .sorted(comparator)
             .limit(5)
-            .map(e -> {
-                double share = denom.compareTo(BigDecimal.ZERO) > 0
-                    ? roundOneDecimal(e.getValue().multiply(BigDecimal.valueOf(100)).divide(denom, 4, RoundingMode.HALF_UP).doubleValue())
+            .map(p -> {
+                BigDecimal rev = revs.getOrDefault(p.getId(), BigDecimal.ZERO);
+                int u = units.getOrDefault(p.getId(), 0);
+                double share = totalProdRev.compareTo(BigDecimal.ZERO) > 0
+                    ? roundOneDecimal(rev.multiply(BigDecimal.valueOf(100)).divide(totalProdRev, 4, RoundingMode.HALF_UP).doubleValue())
                     : 0.0;
-                return new TopPerformerItemDto(
-                    e.getKey().toString(),
-                    prodNames.getOrDefault(e.getKey(), "Sản phẩm PetCare"),
-                    units.getOrDefault(e.getKey(), 0),
-                    e.getValue(),
-                    share
-                );
+                return new TopPerformerItemDto(p.getId().toString(), p.getName(), u, rev, share, p.getStockQty());
             })
             .toList();
     }
 
-    private List<TopPerformerItemDto> buildTopServices(Set<UUID> validOrderIds, List<Booking> allBookings) {
-        if (validOrderIds.isEmpty()) return List.of();
-        Map<UUID, String> srvNames = petServiceRepository.findAll().stream()
-            .collect(Collectors.toMap(PetService::getId, PetService::getName));
+    private List<TopPerformerItemDto> buildServicePerformers(
+        List<Order> validOrders,
+        List<PetService> allServices,
+        Map<UUID, List<Booking>> bookingsByOrder,
+        String normCat,
+        AnalyticsRevenue amounts,
+        boolean slowMode
+    ) {
+        List<PetService> scopedCatalog = allServices.stream()
+            .filter(s -> "ALL".equals(normCat) || (SERVICE_CATEGORIES.contains(normCat) && normCat.equalsIgnoreCase(s.getCategory())))
+            .toList();
 
         Map<UUID, Integer> units = new HashMap<>();
         Map<UUID, BigDecimal> revs = new HashMap<>();
-        BigDecimal totalSrvRev = BigDecimal.ZERO;
-        for (Booking bk : allBookings) {
-            if (!validOrderIds.contains(bk.getOrderId()) || "CANCELLED".equals(bk.getStatus())) continue;
-            units.merge(bk.getServiceId(), 1, Integer::sum);
-            revs.merge(bk.getServiceId(), bk.getServicePriceSnapshot(), BigDecimal::add);
-            totalSrvRev = totalSrvRev.add(bk.getServicePriceSnapshot());
+        for (PetService s : scopedCatalog) {
+            units.put(s.getId(), 0);
+            revs.put(s.getId(), BigDecimal.ZERO);
         }
-        final BigDecimal denom = totalSrvRev;
-        return revs.entrySet().stream()
-            .sorted(Map.Entry.<UUID, BigDecimal>comparingByValue().reversed())
+        for (Order o : validOrders) {
+            for (Booking bk : bookingsByOrder.getOrDefault(o.getId(), List.of())) {
+                if ("CANCELLED".equals(bk.getStatus())) continue;
+                if (!units.containsKey(bk.getServiceId())) continue;
+                units.merge(bk.getServiceId(), 1, Integer::sum);
+                revs.merge(bk.getServiceId(), amounts.service(bk), BigDecimal::add);
+            }
+        }
+        BigDecimal totalSrvRev = revs.values().stream().reduce(BigDecimal.ZERO, BigDecimal::add);
+        Comparator<PetService> comparator = slowMode
+            ? Comparator.comparingInt((PetService s) -> units.getOrDefault(s.getId(), 0))
+                .thenComparing(s -> revs.getOrDefault(s.getId(), BigDecimal.ZERO))
+            : Comparator.comparing((PetService s) -> revs.getOrDefault(s.getId(), BigDecimal.ZERO)).reversed()
+                .thenComparing(Comparator.comparingInt((PetService s) -> units.getOrDefault(s.getId(), 0)).reversed());
+
+        return scopedCatalog.stream()
+            .filter(s -> slowMode || units.getOrDefault(s.getId(), 0) > 0)
+            .sorted(comparator)
             .limit(5)
-            .map(e -> {
-                double share = denom.compareTo(BigDecimal.ZERO) > 0
-                    ? roundOneDecimal(e.getValue().multiply(BigDecimal.valueOf(100)).divide(denom, 4, RoundingMode.HALF_UP).doubleValue())
+            .map(s -> {
+                BigDecimal rev = revs.getOrDefault(s.getId(), BigDecimal.ZERO);
+                int u = units.getOrDefault(s.getId(), 0);
+                double share = totalSrvRev.compareTo(BigDecimal.ZERO) > 0
+                    ? roundOneDecimal(rev.multiply(BigDecimal.valueOf(100)).divide(totalSrvRev, 4, RoundingMode.HALF_UP).doubleValue())
                     : 0.0;
-                return new TopPerformerItemDto(
-                    e.getKey().toString(),
-                    srvNames.getOrDefault(e.getKey(), "Dịch vụ PetCare"),
-                    units.getOrDefault(e.getKey(), 0),
-                    e.getValue(),
-                    share
-                );
+                return new TopPerformerItemDto(s.getId().toString(), s.getName(), u, rev, share, null);
             })
             .toList();
+    }
+
+    private List<FulfillmentPointDto> buildFulfillmentSla(ResolvedWindow window, List<Order> scopedOrders) {
+        List<FulfillmentPointDto> list = new ArrayList<>();
+        for (TimeBucket b : window.buckets()) {
+            List<Order> bucketOrders = scopedOrders.stream()
+                .filter(o -> !o.getCreatedAt().isBefore(b.start()) && !o.getCreatedAt().isAfter(b.endInclusive()))
+                .toList();
+            if (b.isFuture() && bucketOrders.isEmpty()) continue;
+            int completed = 0;
+            int pending = 0;
+            int cancelled = 0;
+            for (Order o : bucketOrders) {
+                if ("COMPLETED".equals(o.getStatus())) completed++;
+                else if ("PAID".equals(o.getStatus()) || "PROCESSING".equals(o.getStatus()) || "PENDING_PAYMENT".equals(o.getStatus())) pending++;
+                else cancelled++;
+            }
+            int total = bucketOrders.size();
+            double slaPct = total > 0 ? roundOneDecimal((completed * 100.0) / total) : 0.0;
+            list.add(new FulfillmentPointDto(b.periodKey(), b.label(), completed, pending, cancelled, total, slaPct));
+        }
+        return list;
+    }
+
+    private List<CustomerRetentionPointDto> buildCustomerRetention(
+        ResolvedWindow window,
+        List<Order> validOrdersInWindow
+    ) {
+        Set<UUID> customers = validOrdersInWindow.stream().map(Order::getUserId).collect(Collectors.toSet());
+        Map<UUID, LocalDateTime> firstOrderByUser = customers.isEmpty() ? Map.of() :
+            orderRepository.firstPurchases(customers).stream()
+                .collect(Collectors.toMap(OrderRepository.FirstPurchase::getUserId, OrderRepository.FirstPurchase::getFirstAt));
+
+        List<CustomerRetentionPointDto> list = new ArrayList<>();
+        for (TimeBucket b : window.buckets()) {
+            List<Order> bucketOrders = validOrdersInWindow.stream()
+                .filter(o -> !o.getCreatedAt().isBefore(b.start()) && !o.getCreatedAt().isAfter(b.endInclusive()))
+                .toList();
+            if (b.isFuture() && bucketOrders.isEmpty()) continue;
+
+            Set<UUID> returningUsers = new HashSet<>();
+            Set<UUID> newUsers = new HashSet<>();
+            for (Order o : bucketOrders) {
+                LocalDateTime first = firstOrderByUser.get(o.getUserId());
+                if (first != null && o.getCreatedAt().isAfter(first)) {
+                    returningUsers.add(o.getUserId());
+                } else {
+                    newUsers.add(o.getUserId());
+                }
+            }
+            newUsers.removeAll(returningUsers);
+            int n = newUsers.size();
+            int r = returningUsers.size();
+            int uniq = n + r;
+            double rate = uniq > 0 ? roundOneDecimal((r * 100.0) / uniq) : 0.0;
+            list.add(new CustomerRetentionPointDto(b.periodKey(), b.label(), n, r, uniq, rate));
+        }
+        return list;
     }
 
     private OperationalSafetyDto buildOperationalSafety(
-        List<Order> filteredOrders,
-        List<Order> rangeOrders,
-        List<TrackingEvent> scopedEvents,
-        List<TrackingEvent> rangeEvents,
-        LocalDateTime cutoff,
-        String selectedMonth,
-        Map<UUID, Branch> branchMap,
-        LocalDateTime now,
-        boolean includeAlertDetails
+        List<Order> filteredOrders, List<Order> previousOrders, List<TrackingEvent> scopedEvents,
+        ResolvedWindow window, boolean includeAlertDetails
     ) {
         int total = filteredOrders.size();
-        long failedCount = filteredOrders.stream().filter(o -> "FAILED".equals(o.getStatus())).count();
-        long cancelledCount = filteredOrders.stream().filter(o -> "CANCELLED".equals(o.getStatus())).count();
-
-        double failPct = total > 0 ? roundOneDecimal((failedCount * 100.0) / total) : 0.0;
-        double cancelPct = total > 0 ? roundOneDecimal((cancelledCount * 100.0) / total) : 0.0;
-
-        boolean hasMonthFilter = selectedMonth != null && !selectedMonth.isBlank();
-        int blockedClicks = (int) scopedEvents.stream().filter(e -> Boolean.TRUE.equals(e.getIsSuspicious())).count();
-        List<SecurityAuditLog> rangeAnomalies = auditLogRepository.findByIsAnomalousTrueOrderByCreatedAtDesc().stream()
-            .filter(l -> cutoff == null || !l.getCreatedAt().isBefore(cutoff))
-            .toList();
-        List<SecurityAuditLog> scopedAnomalies = rangeAnomalies.stream()
-            .filter(l -> !hasMonthFilter || l.getCreatedAt().format(MONTH_KEY_FMT).equals(selectedMonth))
-            .toList();
-        int authAnomalies = (int) scopedAnomalies.stream()
-            .filter(l -> isAuthAnomaly(l.getAction()))
-            .count();
-
-        YearMonth current = YearMonth.from(now);
-        Map<YearMonth, List<Order>> ordersByMonth = rangeOrders.stream()
-            .collect(Collectors.groupingBy(o -> YearMonth.from(o.getCreatedAt())));
-        Map<YearMonth, List<TrackingEvent>> spamByMonth = rangeEvents.stream()
-            .filter(e -> Boolean.TRUE.equals(e.getIsSuspicious()))
-            .collect(Collectors.groupingBy(e -> YearMonth.from(e.getOccurredAt())));
-        Map<YearMonth, Long> authAlertsByMonth = rangeAnomalies.stream()
-            .filter(l -> isAuthAnomaly(l.getAction()))
-            .collect(Collectors.groupingBy(l -> YearMonth.from(l.getCreatedAt()), Collectors.counting()));
-
+        int failedCount = (int) filteredOrders.stream().filter(o -> "FAILED".equals(o.getStatus())).count();
+        int cancelledCount = (int) filteredOrders.stream().filter(o -> "CANCELLED".equals(o.getStatus())).count();
+        double failPct = total > 0 ? roundOneDecimal(failedCount * 100.0 / total) : 0.0;
+        double cancelPct = total > 0 ? roundOneDecimal(cancelledCount * 100.0 / total) : 0.0;
+        long previousCancelled = previousOrders.stream().filter(o -> "CANCELLED".equals(o.getStatus())).count();
+        Double previousRate = previousOrders.isEmpty() ? null : roundOneDecimal(previousCancelled * 100.0 / previousOrders.size());
+        // A small sample can produce a high percentage from just one cancellation.
+        boolean spike = previousRate != null && cancelledCount >= 3 && cancelPct >= previousRate + 10;
+        List<TrackingEvent> suspicious = scopedEvents.stream()
+            .filter(e -> Boolean.TRUE.equals(e.getIsSuspicious())).toList();
+        List<SecurityAuditLog> scopedAnomalies = auditLogRepository.findByIsAnomalousTrueAndCreatedAtBetweenOrderByCreatedAtDesc(
+            window.startDate().atStartOfDay(), window.endDate().atTime(LocalTime.MAX)
+        );
+        List<SecurityAuditLog> authLogs = scopedAnomalies.stream().filter(l -> isAuthAnomaly(l.getAction())).toList();
         List<SafetyMonthlyPointDto> trend = new ArrayList<>();
-        for (int i = 5; i >= 0; i--) {
-            YearMonth ym = current.minusMonths(i);
-            List<Order> mo = ordersByMonth.getOrDefault(ym, List.of());
-            int failed = (int) mo.stream().filter(o -> "FAILED".equals(o.getStatus())).count();
-            int cancelled = (int) mo.stream().filter(o -> "CANCELLED".equals(o.getStatus())).count();
-            int spam = spamByMonth.getOrDefault(ym, List.of()).size();
-            int authAlerts = authAlertsByMonth.getOrDefault(ym, 0L).intValue();
-            String label = String.format("Thg %02d/%02d", ym.getMonthValue(), ym.getYear() % 100);
-            trend.add(new SafetyMonthlyPointDto(ym.format(MONTH_KEY_FMT), label, failed, cancelled, spam, authAlerts));
+        for (TimeBucket bucket : window.buckets()) {
+            if (bucket.isFuture()) continue;
+            int failed = 0;
+            int cancelled = 0;
+            for (Order order : filteredOrders) {
+                if (!inBucket(order.getCreatedAt(), bucket)) continue;
+                if ("FAILED".equals(order.getStatus())) failed++;
+                if ("CANCELLED".equals(order.getStatus())) cancelled++;
+            }
+            int spam = (int) suspicious.stream().filter(e -> inBucket(e.getOccurredAt(), bucket)).count();
+            int auth = (int) authLogs.stream().filter(l -> inBucket(l.getCreatedAt(), bucket)).count();
+            trend.add(new SafetyMonthlyPointDto(bucket.periodKey(), bucket.label(), failed, cancelled, spam, auth));
         }
 
         List<SafetyAlertItemDto> alerts = new ArrayList<>();
@@ -705,29 +1269,37 @@ public class AdminAnalyticsService {
                 "CANCEL",
                 "neutral",
                 "Hệ thống tự hủy đơn chưa thanh toán sau 5 phút và đã hoàn trả khung giờ / tồn kho.",
-                o.getExpiresAt()
+                Objects.requireNonNullElse(o.getExpiresAt(), o.getCreatedAt())
             )));
 
-        if (alerts.isEmpty()) {
-            alerts.add(new SafetyAlertItemDto(
-                "ok-baseline",
-                "Hệ thống vận hành ổn định (" + branchMap.size() + " chi nhánh)",
-                "AUTH",
-                "neutral",
-                "Chưa ghi nhận bất thường thanh toán, spam click hay tấn công brute-force trong kỳ lọc.",
-                now
-            ));
-        }
-
         alerts.sort(Comparator.comparing(SafetyAlertItemDto::timestamp).reversed());
+        // Reserve room for aggregate warnings even when there are many recent audit records.
+        List<SafetyAlertItemDto> warnings = new ArrayList<>();
+        if (failPct > 5) {
+            warnings.add(new SafetyAlertItemDto("payment-rate", "Tỷ lệ đơn thanh toán lỗi vượt 5%",
+                "PAYMENT", "danger", failedCount + "/" + total + " đơn trong kỳ thanh toán lỗi (" + failPct + "%).",
+                window.currentComparisonEnd()));
+        }
+        if (spike) {
+            warnings.add(new SafetyAlertItemDto("cancel-spike", "Tỷ lệ hủy đơn tăng bất thường",
+                "CANCEL", "warning", cancelledCount + "/" + total + " đơn bị hủy (" + cancelPct
+                    + "%), kỳ trước " + previousRate + "%.", window.currentComparisonEnd()));
+        }
+        if (!suspicious.isEmpty()) {
+            warnings.add(new SafetyAlertItemDto("flagged-clicks", "Phát hiện click nghi vấn",
+                "CLICK_FRAUD", "warning", suspicious.size() + " lượt được đánh dấu trong kỳ.",
+                window.currentComparisonEnd()));
+        }
+        warnings.addAll(alerts);
         return new OperationalSafetyDto(
-            failPct,
-            cancelPct,
-            blockedClicks,
-            authAnomalies,
-            trend,
-            includeAlertDetails ? alerts.stream().limit(8).toList() : List.of()
+            failPct, cancelPct, previousRate, spike, total, failedCount, cancelledCount,
+            suspicious.size(), authLogs.size(), trend,
+            includeAlertDetails ? warnings.stream().limit(8).toList() : List.of()
         );
+    }
+
+    private boolean inBucket(LocalDateTime time, TimeBucket bucket) {
+        return !time.isBefore(bucket.start()) && !time.isAfter(bucket.endInclusive());
     }
 
     private boolean isAuthAnomaly(String action) {

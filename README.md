@@ -10,9 +10,19 @@ Backend REST API cho nền tảng TMĐT Đặt lịch Spa/Khám thú y & Bán ph
 - **Tracking & Affiliate Anti-Fraud:** Thu thập batch `POST /api/events/batch` (`202`), phát hiện spam click ảo theo IP/User-Agent (`isSuspicious`), tính hoa hồng 5% (chặn tự giới thiệu).
 - **Email Automation:** Gửi mail xác nhận kèm QR ngay khi thanh toán thành công, Cron Job nhắc đơn bỏ quên và nhắc lịch tiêm phòng/Spa định kỳ (`CareReminder`).
 
+## Dashboard doanh thu
+
+Báo cáo theo ngày tạo đơn và trạng thái hiện tại. Trong `GET /api/admin/analytics/overview`, các chỉ số dùng cùng bộ lọc thời gian, chi nhánh, danh mục, kênh và loại đơn.
+
+- `kpis.totalRevenue` cộng giá trị sau giảm giá của các đơn `PAID`, `COMPLETED` và đơn `PROCESSING` đã có giao dịch `SUCCESS`. Danh sách đơn trả về cờ `revenueRecognized` để đối chiếu với biểu đồ.
+- `kpis.processingOrderValue` là giá trị các đơn `PROCESSING` chưa có giao dịch thành công. Danh sách công việc hiện tại có thể bao gồm đơn ngoài kỳ báo cáo.
+- `kpis.completedOrders` chỉ đếm trạng thái `COMPLETED`.
+
+Flyway V7 khởi tạo mục tiêu tháng dùng chung với giá trị ban đầu là `null`. Tại `/api/admin/analytics/revenue-target`, Admin và người xem phân tích có quyền `GET`. Chỉ Admin có thể đặt mục tiêu bằng `PUT` với nội dung `{"monthlyTarget":30000000}` (số nguyên VND dương, tối đa 14 chữ số) hoặc xóa bằng `DELETE`. Mức này áp dụng cho mọi tháng, kể cả khi xem báo cáo quá khứ.
+
 ## Chạy cục bộ
 1. Sao chép `.env.example` thành `.env` (hoặc cấu hình biến môi trường DB Neon PostgreSQL).
-2. Chạy kiểm thử toàn bộ hệ thống (H2 PostgreSQL compatibility mode + Flyway `V1` & `V2`):
+2. Chạy kiểm thử toàn bộ hệ thống (H2 PostgreSQL compatibility mode + Flyway `V1`–`V7`):
    ```bash
    mvn clean test
    ```

@@ -23,6 +23,8 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.http.MediaType;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.MockMvc;
@@ -55,6 +57,160 @@ class PortalAdminAndSyncIntegrationTest {
             .andExpect(status().isOk())
             .andReturn();
         return objectMapper.readTree(res.getResponse().getContentAsString()).get("accessToken").asText();
+    }
+
+    @Test
+    @Transactional
+    void dashboardUsesSessionsNetAmountsAndTheSameDrilldownFilters(@Autowired JdbcTemplate db,
+            @Autowired jakarta.persistence.EntityManager em) throws Exception {
+        var admin = user("bi-test").roles("ADMIN");
+        db.update("""
+            INSERT INTO orders (id,user_id,order_code,order_type,delivery_method,status,customer_name,
+                customer_email,customer_phone,subtotal,discount_amount,total_amount,utm_source,session_id,expires_at,created_at,
+                payment_method)
+            SELECT random_uuid(),u.id,o.code,'PRODUCT_ONLY','SHIP',o.state,'Test','test@example.invalid',
+                '0900000000',100000,10000,90000,'Facebook',o.session_id,
+                TIMESTAMP '2025-03-11 11:05:00',TIMESTAMP '2025-03-11 11:00:00',
+                CASE WHEN o.code='BI-2' THEN 'PAY_AT_STORE' ELSE 'VNPAY' END
+            FROM users u CROSS JOIN (VALUES ('BI-1','PAID','a'),('BI-2','COMPLETED','a'),
+                ('BI-3','FAILED','b'),('BI-4','CANCELLED','c'),('BI-5','PROCESSING','b')) o(code,state,session_id)
+            WHERE u.email='minhanh@petcare.vn'
+            """);
+        db.update("""
+            INSERT INTO order_items(id,order_id,product_id,product_name_snapshot,unit_price_snapshot,quantity)
+            SELECT random_uuid(),o.id,p.id,p.name,o.subtotal,1 FROM orders o JOIN products p ON p.id=(
+                SELECT id FROM products WHERE category=CASE WHEN o.order_code='BI-4' THEN 'ACCESSORY'
+                    ELSE 'FOOD' END ORDER BY code LIMIT 1) WHERE o.order_code LIKE 'BI-%'
+            """);
+        db.update("""
+            INSERT INTO tracking_events(id,event_id,event_name,occurred_at,session_id,page_path,order_id,
+                utm_source,device_type,ip_address,is_suspicious)
+            SELECT random_uuid(),concat('BI-event-',e.i),e.n,dateadd(minute,e.i,TIMESTAMP '2025-03-11 10:55:00'),
+                e.sid,'/','BI-1','facebook','desktop','127.0.0.1',e.i=6
+            FROM (VALUES (1,'page_view','a'),(2,'product_view','a'),(3,'add_to_cart','a'),
+                (4,'begin_checkout','a'),(5,'purchase','a'),(6,'affiliate_click','a'),
+                (7,'page_view','b'),(8,'page_view','c')) e(i,n,sid)
+            """);
+
+        // A browsing session can match the category via the item view before an order exists.
+        db.update("""
+            INSERT INTO tracking_events(id,event_id,event_name,occurred_at,session_id,page_path,entity_type,
+                entity_id,utm_source,device_type,ip_address,is_suspicious)
+            SELECT random_uuid(),concat('browse-',e.i),e.n,dateadd(minute,e.i,TIMESTAMP '2025-03-11 12:00:00'),
+                'visitor','/',CASE WHEN e.i=2 THEN 'PRODUCT' END,
+                CASE WHEN e.i=2 THEN (SELECT code FROM products WHERE category='FOOD' ORDER BY code LIMIT 1) END,
+                'facebook','desktop','127.0.0.1',false
+            FROM (VALUES (1,'page_view'),(2,'product_view')) e(i,n)
+            """);
+
+        mockMvc.perform(get("/api/admin/analytics/overview").with(admin)
+                .param("periodType", "DAY").param("anchorDate", "2025-03-11")
+                .param("category", "FOOD").param("utmSource", "facebook").param("segment", "PRODUCT_ONLY"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.kpis.totalOrders").value(4))
+            .andExpect(jsonPath("$.kpis.completedOrders").value(1))
+            .andExpect(jsonPath("$.kpis.processingOrderValue").value(90000))
+            .andExpect(jsonPath("$.fulfillmentSla[11].completedCount").value(1))
+            .andExpect(jsonPath("$.fulfillmentSla[11].pendingCount").value(2))
+            .andExpect(jsonPath("$.kpis.totalRevenue").value(180000))
+            .andExpect(jsonPath("$.revenueSeries[11].revenue").value(180000))
+            .andExpect(jsonPath("$.revenueSeries[11].vnpayRevenue").value(90000))
+            .andExpect(jsonPath("$.revenueSeries[11].storeRevenue").value(90000))
+            .andExpect(jsonPath("$.categoryMix[0].revenue").value(180000))
+            .andExpect(jsonPath("$.utmAttribution[0].visits").value(2))
+            .andExpect(jsonPath("$.utmAttribution[0].convertedSessions").value(1))
+            .andExpect(jsonPath("$.utmAttribution[0].conversionRate").value(50))
+            .andExpect(jsonPath("$.funnel.stages[0].sessions").value(2))
+            .andExpect(jsonPath("$.funnel.stages[4].sessions").value(1))
+            .andExpect(jsonPath("$.safety.blockedClicks").value(1))
+            .andExpect(jsonPath("$.safety.monthlyTrend.length()").value(24))
+            .andExpect(jsonPath("$.safety.monthlyTrend[11].failedPayments").value(1))
+            .andExpect(jsonPath("$.safety.recentAlerts[0].id").value("payment-rate"))
+            .andExpect(jsonPath("$.safety.recentAlerts[1].id").value("flagged-clicks"));
+
+        mockMvc.perform(get("/api/admin/orders").with(admin)
+                .param("from", "2025-03-11").param("to", "2025-03-11").param("category", "FOOD")
+                .param("utmSource", "facebook").param("segment", "PRODUCT_ONLY"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.length()").value(4))
+            .andExpect(jsonPath("$[?(@.revenueRecognized == true)]", org.hamcrest.Matchers.hasSize(2)));
+
+        mockMvc.perform(get("/api/admin/analytics/overview").with(user("viewer").roles("ANALYTICS_VIEWER"))
+                .param("periodType", "DAY").param("anchorDate", "2025-03-11").param("category", "FOOD"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.safety.blockedClicks").value(1))
+            .andExpect(jsonPath("$.funnel.stages[0].sessions").value(3))
+            .andExpect(jsonPath("$.funnel.stages[1].sessions").value(2))
+            .andExpect(jsonPath("$.utmAttribution[0].conversionRate").value(33.3))
+            .andExpect(jsonPath("$.safety.recentAlerts").isEmpty());
+
+        db.update("""
+            INSERT INTO payment_transactions (id,order_id,txn_ref,amount,status,created_at)
+            SELECT random_uuid(),id,'BI-TXN',total_amount,'SUCCESS',created_at FROM orders WHERE order_code='BI-5'
+            """);
+        em.clear(); // Reload the order after recording its payment outside JPA.
+        mockMvc.perform(get("/api/admin/analytics/overview").with(admin)
+                .param("periodType", "DAY").param("anchorDate", "2025-03-11").param("category", "FOOD"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.kpis.completedOrders").value(1))
+            .andExpect(jsonPath("$.kpis.processingOrderValue").value(0))
+            .andExpect(jsonPath("$.kpis.totalRevenue").value(270000));
+        mockMvc.perform(get("/api/admin/orders").with(admin)
+                .param("from", "2025-03-11").param("to", "2025-03-11").param("category", "FOOD"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$[?(@.revenueRecognized == true)]", org.hamcrest.Matchers.hasSize(3)));
+
+        db.update("UPDATE orders SET pickup_branch_id = (SELECT id FROM branches WHERE code = 'br_q1') WHERE order_code = 'BI-2'");
+        em.clear();
+        mockMvc.perform(get("/api/admin/analytics/overview").with(admin)
+                .param("periodType", "DAY").param("anchorDate", "2025-03-11").param("category", "FOOD")
+                .param("branchId", "UNASSIGNED"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.kpis.totalOrders").value(3))
+            .andExpect(jsonPath("$.kpis.totalRevenue").value(180000))
+            .andExpect(jsonPath("$.kpis.avgUtilizationPct").value(0))
+            .andExpect(jsonPath("$.branchDistribution[0].revenue").value(90000))
+            .andExpect(jsonPath("$.branchDistribution[0].sharePct").value(33.3))
+            .andExpect(jsonPath("$.branchDistribution[?(@.branchId == 'UNASSIGNED')].revenue",
+                org.hamcrest.Matchers.contains(180000.0)))
+            .andExpect(jsonPath("$.branchDistribution[?(@.branchId == 'UNASSIGNED')].sharePct",
+                org.hamcrest.Matchers.contains(66.7)));
+        mockMvc.perform(get("/api/admin/orders").with(admin)
+                .param("from", "2025-03-11").param("to", "2025-03-11").param("category", "FOOD")
+                .param("branchId", "UNASSIGNED"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.length()").value(3))
+            .andExpect(jsonPath("$[?(@.orderCode == 'BI-2')]", org.hamcrest.Matchers.empty()));
+
+    }
+
+    @Test
+    @Transactional
+    void monthlyRevenueTargetIsSharedAndOnlyAdminsCanEditIt() throws Exception {
+        String url = "/api/admin/analytics/revenue-target";
+        var editor = user("editor").roles("ADMIN");
+        var other = user("other").roles("ADMIN");
+        var viewer = user("viewer").roles("ANALYTICS_VIEWER");
+        String value = "{\"monthlyTarget\":30000000}";
+        mockMvc.perform(get(url).with(editor)).andExpect(status().isOk())
+            .andExpect(jsonPath("$.monthlyTarget").isEmpty());
+        mockMvc.perform(put(url).with(editor).contentType(MediaType.APPLICATION_JSON).content(value))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.monthlyTarget").value(30000000));
+        mockMvc.perform(get(url).with(viewer)).andExpect(status().isOk())
+            .andExpect(jsonPath("$.monthlyTarget").value(30000000));
+        mockMvc.perform(put(url).with(viewer).contentType(MediaType.APPLICATION_JSON).content(value))
+            .andExpect(status().isForbidden());
+        mockMvc.perform(delete(url).with(viewer)).andExpect(status().isForbidden());
+        mockMvc.perform(get(url).with(user("customer").roles("CUSTOMER"))).andExpect(status().isForbidden());
+        for (String invalid : new String[] {"null", "0", "-1", "1.25", "100000000000000"}) {
+            mockMvc.perform(put(url).with(editor).contentType(MediaType.APPLICATION_JSON)
+                    .content("{\"monthlyTarget\":" + invalid + "}")).andExpect(status().isBadRequest());
+        }
+        mockMvc.perform(get(url).with(other)).andExpect(status().isOk())
+            .andExpect(jsonPath("$.monthlyTarget").value(30000000));
+        mockMvc.perform(delete(url).with(other)).andExpect(status().isOk());
+        mockMvc.perform(get(url).with(editor)).andExpect(status().isOk())
+            .andExpect(jsonPath("$.monthlyTarget").isEmpty());
     }
 
     @Test
@@ -352,6 +508,47 @@ class PortalAdminAndSyncIntegrationTest {
             .andExpect(jsonPath("$.funnel.stages[0].key").value("visit"))
             .andExpect(jsonPath("$.funnel.stages[4].key").value("purchase"))
             .andExpect(jsonPath("$.funnel.overallConversionPct").isNumber());
+
+        // Dynamic PeriodType + Granularity + Order drill-down filtering endpoints
+        mockMvc.perform(get("/api/admin/analytics/overview")
+                .param("periodType", "DAY")
+                .param("anchorDate", "2026-12-15")
+                .param("groupBy", "HOUR")
+                .param("branchId", "ALL")
+                .param("utmSource", "ALL")
+                .header("Authorization", "Bearer " + adminToken))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.resolvedPeriodType").value("DAY"))
+            .andExpect(jsonPath("$.resolvedGranularity").value("HOUR"))
+            .andExpect(jsonPath("$.revenueSeries.length()").value(24));
+
+        mockMvc.perform(get("/api/admin/analytics/overview")
+                .param("periodType", "MONTH")
+                .param("anchorDate", "2024-02-15")
+                .param("groupBy", "DAY")
+                .param("branchId", "ALL")
+                .param("utmSource", "ALL")
+                .header("Authorization", "Bearer " + adminToken))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.revenueSeries.length()").value(29));
+
+        mockMvc.perform(get("/api/admin/analytics/overview")
+                .param("periodType", "YEAR")
+                .param("anchorDate", "2026-12-15")
+                .param("groupBy", "MONTH")
+                .param("branchId", "ALL")
+                .param("utmSource", "ALL")
+                .header("Authorization", "Bearer " + adminToken))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.revenueSeries.length()").value(12));
+
+        mockMvc.perform(get("/api/admin/orders")
+                .param("utmSource", "ALL")
+                .param("from", "2026-01-01")
+                .param("to", "2026-12-31")
+                .param("segment", "ALL")
+                .header("Authorization", "Bearer " + adminToken))
+            .andExpect(status().isOk());
 
         // Create -> Patch -> Delete product
         MvcResult createProd = mockMvc.perform(post("/api/admin/products")

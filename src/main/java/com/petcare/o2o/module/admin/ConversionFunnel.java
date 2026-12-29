@@ -9,7 +9,6 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -28,13 +27,12 @@ final class ConversionFunnel {
         "begin_checkout", 3,
         "purchase", 4
     );
-    private static final Set<String> ACCEPTED_STATUSES = Set.of("PAID", "COMPLETED", "PROCESSING");
 
     private ConversionFunnel() {}
 
     static ConversionFunnelDto summarize(List<TrackingEvent> events, List<Order> orders) {
         Map<String, Order> ordersByReference = orders.stream()
-            .filter(order -> ACCEPTED_STATUSES.contains(order.getStatus()))
+            .filter(Order::recognizesRevenue)
             .flatMap(order -> Stream.of(order.getId().toString(), order.getOrderCode())
                 .map(reference -> Map.entry(reference, order)))
             .collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue));

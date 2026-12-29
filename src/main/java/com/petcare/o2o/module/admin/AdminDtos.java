@@ -33,7 +33,8 @@ public final class AdminDtos {
         String customerEmail,
         String customerPhone,
         String branchId,
-        String branchName
+        String branchName,
+        boolean revenueRecognized
     ) {}
 
     public record UpdateOrderStatusRequest(String status) {}
@@ -95,7 +96,9 @@ public final class AdminDtos {
 
     public record AnalyticsKpisDto(
         BigDecimal totalRevenue,
-        double revenueGrowthPct,
+        BigDecimal processingOrderValue,
+        BigDecimal previousRevenue,
+        Double revenueGrowthPct,
         String revenueGrowthLabel,
         int totalOrders,
         int completedOrders,
@@ -112,6 +115,23 @@ public final class AdminDtos {
         int outOfStockProducts
     ) {}
 
+    public record RevenuePointDto(
+        String periodKey,
+        String label,
+        String fullLabel,
+        String periodStart,
+        String periodEnd,
+        BigDecimal revenue,
+        Integer orders,
+        BigDecimal productRevenue,
+        BigDecimal serviceRevenue,
+        BigDecimal vnpayRevenue,
+        BigDecimal storeRevenue,
+        BigDecimal avgOrderValue,
+        Integer crossSellOrders,
+        Double growthPct
+    ) {}
+
     public record MonthlyRevenuePointDto(
         String monthKey,
         String label,
@@ -125,6 +145,7 @@ public final class AdminDtos {
         String utmSource,
         String label,
         int visits,
+        int convertedSessions,
         int orders,
         BigDecimal revenue,
         double conversionRate
@@ -167,7 +188,53 @@ public final class AdminDtos {
         String name,
         int units,
         BigDecimal revenue,
+        double sharePct,
+        Integer stock
+    ) {}
+
+    public record CategoryMixItemDto(
+        String categoryKey,
+        String label,
+        String kind,
+        int units,
+        BigDecimal revenue,
         double sharePct
+    ) {}
+
+    public record BranchDistributionItemDto(
+        String branchId,
+        String name,
+        String shortName,
+        String city,
+        String district,
+        Double lat,
+        Double lng,
+        int orders,
+        int bookings,
+        BigDecimal revenue,
+        BigDecimal productRevenue,
+        BigDecimal serviceRevenue,
+        int avgUtilizationPct,
+        double sharePct
+    ) {}
+
+    public record FulfillmentPointDto(
+        String monthKey,
+        String label,
+        int completedCount,
+        int pendingCount,
+        int cancelledCount,
+        int total,
+        double slaPct
+    ) {}
+
+    public record CustomerRetentionPointDto(
+        String monthKey,
+        String label,
+        int newCustomers,
+        int returningCustomers,
+        int uniqueCustomers,
+        double repeatRatePct
     ) {}
 
     public record SafetyMonthlyPointDto(
@@ -191,6 +258,11 @@ public final class AdminDtos {
     public record OperationalSafetyDto(
         double paymentFailRatePct,
         double abnormalCancelRatePct,
+        Double previousCancelRatePct,
+        boolean cancellationSpike,
+        int totalOrders,
+        int failedOrders,
+        int cancelledOrders,
         int blockedClicks,
         int authAnomalies,
         List<SafetyMonthlyPointDto> monthlyTrend,
@@ -205,6 +277,12 @@ public final class AdminDtos {
         AnalyticsKpisDto kpis,
         ActionItemsDto actionItems,
         List<MonthlyRevenuePointDto> monthlyTrend,
+        List<RevenuePointDto> revenueSeries,
+        String resolvedPeriodType,
+        String resolvedAnchorDate,
+        String resolvedStartDate,
+        String resolvedEndDate,
+        String resolvedGranularity,
         List<UtmAttributionItemDto> utmAttribution,
         List<HeatmapBranchDto> heatmapBranches,
         List<String> heatmapSlots,
@@ -212,7 +290,13 @@ public final class AdminDtos {
         List<CrossSellBreakdownItemDto> crossSell,
         List<ClvSegmentItemDto> clvSegments,
         List<TopPerformerItemDto> topProducts,
+        List<TopPerformerItemDto> slowProducts,
         List<TopPerformerItemDto> topServices,
+        List<TopPerformerItemDto> slowServices,
+        List<CategoryMixItemDto> categoryMix,
+        List<BranchDistributionItemDto> branchDistribution,
+        List<FulfillmentPointDto> fulfillmentSla,
+        List<CustomerRetentionPointDto> customerRetention,
         OperationalSafetyDto safety,
         ConversionFunnelDto funnel
     ) {}

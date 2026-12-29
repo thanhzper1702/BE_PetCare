@@ -7,6 +7,10 @@ import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 
 public interface SecurityAuditLogRepository extends JpaRepository<SecurityAuditLog, UUID> {
+    java.util.List<SecurityAuditLog> findByIsAnomalousTrueAndCreatedAtBetweenOrderByCreatedAtDesc(
+        LocalDateTime from, LocalDateTime to
+    );
+
     long countByIpAddressAndActionAndCreatedAtAfter(String ipAddress, String action, LocalDateTime after);
 
     Page<SecurityAuditLog> findByIsAnomalousTrueOrderByCreatedAtDesc(Pageable pageable);

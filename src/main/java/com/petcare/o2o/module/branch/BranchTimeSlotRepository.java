@@ -12,6 +12,8 @@ import org.springframework.data.repository.query.Param;
 
 public interface BranchTimeSlotRepository extends JpaRepository<BranchTimeSlot, UUID> {
 
+    List<BranchTimeSlot> findBySlotDateBetween(LocalDate start, LocalDate end);
+
     List<BranchTimeSlot> findByBranchIdAndSlotDateOrderByStartTimeAsc(UUID branchId, LocalDate slotDate);
 
     Optional<BranchTimeSlot> findByBranchIdAndSlotDateAndStartTime(

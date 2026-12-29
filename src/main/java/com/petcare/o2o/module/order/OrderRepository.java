@@ -12,6 +12,26 @@ import org.springframework.data.repository.query.Param;
 
 public interface OrderRepository extends JpaRepository<Order, UUID> {
 
+    @Query("""
+        SELECT o FROM Order o
+        WHERE o.createdAt BETWEEN :start AND :end OR o.status IN ('PENDING_PAYMENT', 'PROCESSING')
+        """)
+    List<Order> findForAnalytics(@Param("start") LocalDateTime start, @Param("end") LocalDateTime end);
+
+    interface FirstPurchase {
+        UUID getUserId();
+        LocalDateTime getFirstAt();
+    }
+
+    @Query("""
+        SELECT o.userId AS userId, MIN(o.createdAt) AS firstAt FROM Order o
+        WHERE (o.status IN ('PAID', 'COMPLETED') OR (o.status = 'PROCESSING' AND o.successfulPayment = true))
+            AND o.userId IN :customers GROUP BY o.userId
+        """)
+    List<FirstPurchase> firstPurchases(@Param("customers") Collection<UUID> customers);
+
+    List<Order> findByCreatedAtBetweenOrderByCreatedAtDesc(LocalDateTime start, LocalDateTime end);
+
     Optional<Order> findByOrderCode(String orderCode);
 
     List<Order> findByUserIdOrderByCreatedAtDesc(UUID userId);

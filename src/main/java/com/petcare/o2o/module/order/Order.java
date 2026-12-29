@@ -8,6 +8,7 @@ import jakarta.persistence.Table;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.UUID;
+import org.hibernate.annotations.Formula;
 
 @Entity
 @Table(name = "orders")
@@ -36,6 +37,20 @@ public class Order {
 
     @Column(nullable = false, length = 30)
     private String status;
+
+    // Load the payment flag for PAID too, so a PAID -> PROCESSING transition
+    // returns the correct revenue flag before Hibernate reloads the entity.
+    @Formula("""
+        case when status in ('PAID', 'PROCESSING') then exists (
+            select 1 from payment_transactions pt where pt.order_id = id and pt.status = 'SUCCESS'
+        ) else false end
+        """)
+    private boolean successfulPayment;
+
+    public boolean recognizesRevenue() {
+        return "PAID".equals(status) || "COMPLETED".equals(status)
+            || ("PROCESSING".equals(status) && successfulPayment);
+    }
 
     @Column(name = "customer_name", nullable = false, length = 150)
     private String customerName;
