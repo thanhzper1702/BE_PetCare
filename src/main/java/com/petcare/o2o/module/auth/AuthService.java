@@ -76,6 +76,19 @@ public class AuthService {
             throw new UnauthorizedException("Email hoặc mật khẩu không chính xác.");
         }
 
+        if (Boolean.FALSE.equals(user.getActive())) {
+            securityAuditService.record(
+                user.getId(),
+                "LOGIN_BLOCKED_INACTIVE",
+                ip,
+                ua,
+                "BLOCKED",
+                true,
+                "Tài khoản đã bị tạm khóa tìm cách đăng nhập (email: " + email + ")"
+            );
+            throw new UnauthorizedException("Tài khoản đã bị tạm khóa. Vui lòng liên hệ Quản trị viên.");
+        }
+
         securityAuditService.record(
             user.getId(),
             "LOGIN_SUCCESS",
@@ -205,7 +218,7 @@ public class AuthService {
         );
     }
 
-    private String generateUniqueReferralCode(String email) {
+    public String generateUniqueReferralCode(String email) {
         String prefix = email.split("@")[0].replaceAll("[^a-zA-Z0-9]", "").toUpperCase(Locale.ROOT);
         if (prefix.isEmpty()) {
             prefix = "USER";

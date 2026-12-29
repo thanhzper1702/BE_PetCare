@@ -319,4 +319,43 @@ public final class AdminDtos {
         String deviceType,
         boolean isSuspicious
     ) {}
+
+    public record AdminUserDto(
+        String id,
+        String fullName,
+        String email,
+        String phone,
+        String role,
+        String branchId,
+        String branchName,
+        String referralCode,
+        boolean active,
+        LocalDateTime createdAt,
+        long checkinCount,
+        long orderCount
+    ) {}
+
+    public record CreateAdminUserRequest(
+        String fullName,
+        String email,
+        String phone,
+        String password,
+        String role,
+        String branchId,
+        Boolean active
+    ) {}
+
+    public record UpdateAdminUserRequest(
+        String fullName,
+        String phone,
+        String role,
+        String branchId,
+        String newPassword,
+        Boolean active
+    ) {}
+
+    public record PatchAdminUserRequest(
+        Boolean active,
+        Boolean toggleActive
+    ) {}
 }

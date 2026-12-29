@@ -7,6 +7,8 @@ import com.petcare.o2o.common.exception.ResourceNotFoundException;
 import com.petcare.o2o.common.security.UserPrincipal;
 import com.petcare.o2o.common.util.IpUtils;
 import com.petcare.o2o.module.auth.SecurityAuditService;
+import com.petcare.o2o.module.auth.User;
+import com.petcare.o2o.module.auth.UserRepository;
 import com.petcare.o2o.module.branch.Branch;
 import com.petcare.o2o.module.branch.BranchRepository;
 import com.petcare.o2o.module.catalog.PetService;
@@ -46,6 +48,7 @@ public class BookingCheckinController {
     private final OrderRepository orderRepository;
     private final BranchRepository branchRepository;
     private final PetServiceRepository petServiceRepository;
+    private final UserRepository userRepository;
     private final QrTokenService qrTokenService;
     private final SecurityAuditService securityAuditService;
     private final NotificationService notificationService;
@@ -55,6 +58,7 @@ public class BookingCheckinController {
         OrderRepository orderRepository,
         BranchRepository branchRepository,
         PetServiceRepository petServiceRepository,
+        UserRepository userRepository,
         QrTokenService qrTokenService,
         SecurityAuditService securityAuditService,
         NotificationService notificationService
@@ -63,6 +67,7 @@ public class BookingCheckinController {
         this.orderRepository = orderRepository;
         this.branchRepository = branchRepository;
         this.petServiceRepository = petServiceRepository;
+        this.userRepository = userRepository;
         this.qrTokenService = qrTokenService;
         this.securityAuditService = securityAuditService;
         this.notificationService = notificationService;
@@ -102,8 +107,25 @@ public class BookingCheckinController {
             throw new BadRequestException("Chữ ký QR không hợp lệ hoặc đã bị giả mạo");
         }
 
-        if ("STAFF".equalsIgnoreCase(staff.getRole())) {
-            if (staff.getBranchId() == null) {
+        User dbUser = userRepository.findById(staff.getId()).orElse(null);
+        if (dbUser != null && Boolean.FALSE.equals(dbUser.getActive())) {
+            securityAuditService.record(
+                staff.getId(),
+                "QR_CHECKIN",
+                ip,
+                ua,
+                "FAILED",
+                true,
+                "Locked account attempted QR check-in for booking " + booking.getId()
+            );
+            throw new ForbiddenException("Tài khoản đã bị tạm khóa, không thể thực hiện check-in.");
+        }
+
+        String effectiveRole = dbUser != null ? dbUser.getRole() : staff.getRole();
+        UUID effectiveBranchId = dbUser != null ? dbUser.getBranchId() : staff.getBranchId();
+
+        if ("STAFF".equalsIgnoreCase(effectiveRole)) {
+            if (effectiveBranchId == null) {
                 securityAuditService.record(
                     staff.getId(),
                     "QR_CHECKIN",
@@ -115,7 +137,7 @@ public class BookingCheckinController {
                 );
                 throw new ForbiddenException("Tài khoản nhân viên chưa được gán chi nhánh để thực hiện check-in.");
             }
-            if (!staff.getBranchId().equals(booking.getBranchId())) {
+            if (!effectiveBranchId.equals(booking.getBranchId())) {
                 securityAuditService.record(
                     staff.getId(),
                     "QR_CHECKIN",
@@ -123,13 +145,13 @@ public class BookingCheckinController {
                     ua,
                     "FAILED",
                     true,
-                    "Staff branch mismatch: staffBranch=" + staff.getBranchId() + ", bookingBranch=" + booking.getBranchId()
+                    "Staff branch mismatch: staffBranch=" + effectiveBranchId + ", bookingBranch=" + booking.getBranchId()
                 );
                 throw new ForbiddenException(
                     "Lịch hẹn này thuộc chi nhánh " + branch.getName() + ", bạn chỉ được phép check-in cho chi nhánh mình phụ trách."
                 );
             }
-        } else if (staff.getBranchId() != null && !staff.getBranchId().equals(booking.getBranchId())) {
+        } else if (effectiveBranchId != null && !effectiveBranchId.equals(booking.getBranchId())) {
             throw new ForbiddenException(
                 "Lịch hẹn này thuộc chi nhánh " + branch.getName() + ", không khớp với chi nhánh được phân công."
             );
