@@ -130,7 +130,9 @@ public final class OrderDtos {
 
     public record OrderProductItemDto(
         String productId,
+        String slug,
         String name,
+        String imageUrl,
         int quantity,
         BigDecimal unitPrice
     ) {}
@@ -138,6 +140,8 @@ public final class OrderDtos {
     public record OrderBookingDto(
         String bookingId,
         String serviceId,
+        String serviceSlug,
+        String serviceImageUrl,
         String branchId,
         String serviceName,
         String branchName,

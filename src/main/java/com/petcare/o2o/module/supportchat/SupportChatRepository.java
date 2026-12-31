@@ -1,16 +1,29 @@
 package com.petcare.o2o.module.supportchat;
 
-import com.petcare.o2o.module.supportchat.SupportChatDtos.Conversation;
-import com.petcare.o2o.module.supportchat.SupportChatDtos.Message;
+import com.petcare.o2o.module.media.MediaAttachmentCodec;
+import com.petcare.o2o.module.media.MediaDtos.MediaAttachmentDto;
 import com.petcare.o2o.module.supportchat.SupportChatDtos.Agent;
 import com.petcare.o2o.module.supportchat.SupportChatDtos.Alert;
+import com.petcare.o2o.module.supportchat.SupportChatDtos.AttachedOrder;
+import com.petcare.o2o.module.supportchat.SupportChatDtos.Conversation;
 import com.petcare.o2o.module.supportchat.SupportChatDtos.Filter;
+import com.petcare.o2o.module.supportchat.SupportChatDtos.Message;
+import java.math.BigDecimal;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.Timestamp;
+import java.time.Instant;
+import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
@@ -19,7 +32,10 @@ import org.springframework.stereotype.Repository;
 class SupportChatRepository {
     private static final String SUMMARY = """
         SELECT c.id, u.full_name, c.updated_at, c.last_message_number,
-               m.body AS last_body, support.sender_name AS support_name,
+               m.body AS last_body,
+               m.attachments_json AS last_attachments_json,
+               attached_ord.order_code AS last_order_code,
+               support.sender_name AS support_name,
                support.sender_role AS support_role, c.assignment_version, c.assigned_at,
                c.resolved_at, c.last_reply_at, agent.full_name AS agent_name, agent.role AS agent_role,
                (c.assigned_to = :viewer) AS assigned_to_me,
@@ -29,6 +45,7 @@ class SupportChatRepository {
         JOIN users u ON u.id = c.customer_id
         LEFT JOIN users agent ON agent.id = c.assigned_to
         LEFT JOIN support_messages m ON m.conversation_id = c.id AND m.message_number = c.last_message_number
+        LEFT JOIN orders attached_ord ON attached_ord.id = m.attached_order_id
         LEFT JOIN support_messages support
           ON support.conversation_id = c.id AND support.message_number = c.last_support_number
         LEFT JOIN support_read_markers read_marker
@@ -42,10 +59,39 @@ class SupportChatRepository {
 
     record Position(long last, UUID owner, long version, boolean resolved) {}
 
-    private final JdbcClient sql;
+    record OrderAttachmentCheck(UUID id, UUID userId, LocalDateTime createdAt) {}
 
-    SupportChatRepository(JdbcClient sql) {
+    private record RawMessage(
+        long number,
+        String senderName,
+        String senderRole,
+        String body,
+        Instant createdAt,
+        boolean mine,
+        UUID attachedOrderId,
+        String attachmentsJson
+    ) {}
+
+    private record OrderRow(
+        UUID id,
+        String orderCode,
+        String status,
+        String fulfillmentStatus,
+        String refundStatus,
+        String paymentMethod,
+        String deliveryMethod,
+        String orderType,
+        BigDecimal totalAmount,
+        LocalDateTime createdAt,
+        boolean hasSuccessPayment
+    ) {}
+
+    private final JdbcClient sql;
+    private final MediaAttachmentCodec mediaCodec;
+
+    SupportChatRepository(JdbcClient sql, MediaAttachmentCodec mediaCodec) {
         this.sql = sql;
+        this.mediaCodec = mediaCodec;
     }
 
     Optional<Actor> findActor(UUID id, boolean lock) {
@@ -116,12 +162,50 @@ class SupportChatRepository {
         OffsetDateTime assigned = rs.getObject("assigned_at", OffsetDateTime.class);
         String status = rs.getObject("resolved_at") != null ? "RESOLVED" :
             rs.getString("agent_name") != null ? "IN_PROGRESS" : "WAITING";
+        String previewBody = formatLastMessagePreview(
+            rs.getString("last_body"),
+            rs.getString("last_order_code"),
+            rs.getString("last_attachments_json")
+        );
         return new Conversation(rs.getObject("id", UUID.class), rs.getString("full_name"),
             rs.getObject("updated_at", OffsetDateTime.class).toInstant(), rs.getLong("last_message_number"),
-            rs.getString("last_body"), rs.getString("support_name"), rs.getString("support_role"),
+            previewBody, rs.getString("support_name"), rs.getString("support_role"),
             status, rs.getLong("assignment_version"), rs.getString("agent_name"), rs.getString("agent_role"),
             rs.getBoolean("assigned_to_me"), assigned == null ? null : assigned.toInstant(),
             "IN_PROGRESS".equals(status) && rs.getObject("last_reply_at") == null, rs.getBoolean("unread"));
+    }
+
+    private String formatLastMessagePreview(String body, String orderCode, String attachmentsJson) {
+        if (body != null && !body.isBlank()) {
+            return body;
+        }
+        List<MediaAttachmentDto> attachments = mediaCodec.fromJson(attachmentsJson);
+        String mediaLabel = mediaPreviewLabel(attachments);
+        boolean hasOrder = orderCode != null && !orderCode.isBlank();
+        if (hasOrder && mediaLabel != null) {
+            return "[Đơn hàng #" + orderCode + " · " + mediaLabel + "]";
+        }
+        if (hasOrder) {
+            return "[Đơn hàng #" + orderCode + "]";
+        }
+        if (mediaLabel != null) {
+            return "[" + mediaLabel + "]";
+        }
+        return "";
+    }
+
+    private static String mediaPreviewLabel(List<MediaAttachmentDto> attachments) {
+        if (attachments == null || attachments.isEmpty()) {
+            return null;
+        }
+        if (attachments.size() == 1) {
+            return "VIDEO".equals(attachments.get(0).mediaType()) ? "Video" : "Hình ảnh";
+        }
+        boolean allVideo = attachments.stream().allMatch(a -> "VIDEO".equals(a.mediaType()));
+        if (allVideo) return attachments.size() + " video";
+        boolean allImage = attachments.stream().allMatch(a -> "IMAGE".equals(a.mediaType()));
+        if (allImage) return attachments.size() + " hình ảnh";
+        return attachments.size() + " ảnh/video";
     }
 
     UUID create(UUID customerId) {
@@ -174,22 +258,88 @@ class SupportChatRepository {
             .query(UUID.class).list();
     }
 
+    Optional<OrderAttachmentCheck> findOrderForAttachment(UUID orderId) {
+        return sql.sql("SELECT id, user_id, created_at FROM orders WHERE id = :id")
+            .param("id", orderId)
+            .query((rs, row) -> {
+                Timestamp ts = rs.getTimestamp("created_at");
+                return new OrderAttachmentCheck(
+                    rs.getObject("id", UUID.class),
+                    rs.getObject("user_id", UUID.class),
+                    ts != null ? ts.toLocalDateTime() : null
+                );
+            })
+            .optional();
+    }
+
+    List<AttachedOrder> findRecentCustomerOrders(UUID customerId, LocalDateTime cutoff) {
+        List<UUID> ids = sql.sql("""
+            SELECT id FROM orders
+            WHERE user_id = :customer AND created_at >= :cutoff
+            ORDER BY created_at DESC
+            LIMIT 50
+            """)
+            .param("customer", customerId)
+            .param("cutoff", Timestamp.valueOf(cutoff))
+            .query(UUID.class)
+            .list();
+        if (ids.isEmpty()) {
+            return List.of();
+        }
+        Map<UUID, AttachedOrder> hydrated = loadAttachedOrdersByIds(ids);
+        List<AttachedOrder> ordered = new ArrayList<>(ids.size());
+        for (UUID id : ids) {
+            AttachedOrder item = hydrated.get(id);
+            if (item != null) {
+                ordered.add(item);
+            }
+        }
+        return ordered;
+    }
+
     Optional<Message> findMessageByRequest(UUID id, UUID sender, UUID clientId) {
-        return sql.sql("""
+        Optional<RawMessage> raw = sql.sql("""
             SELECT * FROM support_messages
             WHERE conversation_id = :id AND sender_id = :sender AND client_message_id = :client
             """).param("id", id).param("sender", sender).param("client", clientId)
-            .query((rs, row) -> mapMessage(rs, sender)).optional();
+            .query((rs, row) -> mapRawMessage(rs, sender)).optional();
+        if (raw.isEmpty()) {
+            return Optional.empty();
+        }
+        return Optional.of(hydrateMessages(List.of(raw.get())).get(0));
     }
 
-    Message insertMessage(UUID id, long number, Actor actor, UUID clientId, String body) {
+    Message insertMessage(
+        UUID id,
+        long number,
+        Actor actor,
+        UUID clientId,
+        String body,
+        UUID attachedOrderId,
+        List<MediaAttachmentDto> attachments
+    ) {
         OffsetDateTime now = OffsetDateTime.now(ZoneOffset.UTC);
+        String attachmentsJson = mediaCodec.toJson(attachments);
         sql.sql("""
             INSERT INTO support_messages (
-                conversation_id, message_number, sender_id, sender_name, sender_role, body, created_at, client_message_id
-            ) VALUES (:id, :number, :sender, :name, :role, :body, :now, :client)
-            """).param("id", id).param("number", number).param("sender", actor.id()).param("name", actor.name())
-            .param("role", actor.role()).param("body", body).param("now", now).param("client", clientId).update();
+                conversation_id, message_number, sender_id, sender_name, sender_role,
+                body, created_at, client_message_id, attached_order_id, attachments_json
+            ) VALUES (
+                :id, :number, :sender, :name, :role,
+                :body, :now, :client, :attachedOrderId, :attachmentsJson
+            )
+            """)
+            .param("id", id)
+            .param("number", number)
+            .param("sender", actor.id())
+            .param("name", actor.name())
+            .param("role", actor.role())
+            .param("body", body)
+            .param("now", now)
+            .param("client", clientId)
+            .param("attachedOrderId", attachedOrderId)
+            .param("attachmentsJson", attachmentsJson)
+            .update();
         sql.sql("""
             UPDATE support_conversations
             SET last_message_number = :number,
@@ -200,7 +350,19 @@ class SupportChatRepository {
                 updated_at = :now
             WHERE id = :id
             """).param("number", number).param("customer", actor.customer()).param("now", now).param("id", id).update();
-        return new Message(number, actor.name(), actor.role(), body, now.toInstant(), true);
+        AttachedOrder attachedOrder = attachedOrderId == null
+            ? null
+            : loadAttachedOrdersByIds(List.of(attachedOrderId)).get(attachedOrderId);
+        return new Message(
+            number,
+            actor.name(),
+            actor.role(),
+            body,
+            now.toInstant(),
+            true,
+            attachments == null ? List.of() : attachments,
+            attachedOrder
+        );
     }
 
     List<Message> messages(UUID id, UUID viewer, Long before, Long after, int limit) {
@@ -210,14 +372,198 @@ class SupportChatRepository {
         statement += after != null ? " ORDER BY message_number ASC" : " ORDER BY message_number DESC";
         JdbcClient.StatementSpec query = sql.sql(statement + " LIMIT :limit").param("id", id).param("limit", limit);
         if (before != null || after != null) query.param("cursor", before != null ? before : after);
-        return query.query((rs, row) -> mapMessage(rs, viewer)).list();
+        List<RawMessage> rawRows = query.query((rs, row) -> mapRawMessage(rs, viewer)).list();
+        return hydrateMessages(rawRows);
     }
 
-    private Message mapMessage(ResultSet rs, UUID viewer) throws SQLException {
-        return new Message(rs.getLong("message_number"), rs.getString("sender_name"),
-            rs.getString("sender_role"), rs.getString("body"),
+    private RawMessage mapRawMessage(ResultSet rs, UUID viewer) throws SQLException {
+        return new RawMessage(
+            rs.getLong("message_number"),
+            rs.getString("sender_name"),
+            rs.getString("sender_role"),
+            rs.getString("body"),
             rs.getObject("created_at", OffsetDateTime.class).toInstant(),
-            viewer.equals(rs.getObject("sender_id", UUID.class)));
+            viewer.equals(rs.getObject("sender_id", UUID.class)),
+            rs.getObject("attached_order_id", UUID.class),
+            rs.getString("attachments_json")
+        );
+    }
+
+    private List<Message> hydrateMessages(List<RawMessage> rawRows) {
+        if (rawRows.isEmpty()) {
+            return List.of();
+        }
+        Set<UUID> orderIds = new LinkedHashSet<>();
+        for (RawMessage raw : rawRows) {
+            if (raw.attachedOrderId() != null) {
+                orderIds.add(raw.attachedOrderId());
+            }
+        }
+        Map<UUID, AttachedOrder> orders = loadAttachedOrdersByIds(orderIds);
+        List<Message> hydrated = new ArrayList<>(rawRows.size());
+        for (RawMessage raw : rawRows) {
+            hydrated.add(new Message(
+                raw.number(),
+                raw.senderName(),
+                raw.senderRole(),
+                raw.body() != null ? raw.body() : "",
+                raw.createdAt(),
+                raw.mine(),
+                mediaCodec.fromJson(raw.attachmentsJson()),
+                raw.attachedOrderId() != null ? orders.get(raw.attachedOrderId()) : null
+            ));
+        }
+        return hydrated;
+    }
+
+    Map<UUID, AttachedOrder> loadAttachedOrdersByIds(Collection<UUID> ids) {
+        if (ids == null || ids.isEmpty()) {
+            return Map.of();
+        }
+        List<UUID> idList = new ArrayList<>(new LinkedHashSet<>(ids));
+        List<OrderRow> rows = sql.sql("""
+            SELECT o.id, o.order_code, o.status, o.fulfillment_status, o.refund_status,
+                   o.payment_method, o.delivery_method, o.order_type, o.total_amount, o.created_at,
+                   EXISTS (
+                       SELECT 1 FROM payment_transactions pt
+                       WHERE pt.order_id = o.id AND pt.status = 'SUCCESS'
+                   ) AS has_success_payment
+            FROM orders o
+            WHERE o.id IN (:ids)
+            """)
+            .param("ids", idList)
+            .query((rs, row) -> {
+                Timestamp ts = rs.getTimestamp("created_at");
+                return new OrderRow(
+                    rs.getObject("id", UUID.class),
+                    rs.getString("order_code"),
+                    rs.getString("status"),
+                    rs.getString("fulfillment_status"),
+                    rs.getString("refund_status"),
+                    rs.getString("payment_method"),
+                    rs.getString("delivery_method"),
+                    rs.getString("order_type"),
+                    rs.getBigDecimal("total_amount"),
+                    ts != null ? ts.toLocalDateTime() : null,
+                    rs.getBoolean("has_success_payment")
+                );
+            })
+            .list();
+
+        if (rows.isEmpty()) {
+            return Map.of();
+        }
+
+        Map<UUID, List<String>> itemLabels = new LinkedHashMap<>();
+        Map<UUID, String> thumbnails = new LinkedHashMap<>();
+
+        sql.sql("""
+            SELECT oi.order_id, oi.product_name_snapshot, oi.quantity, p.image_url
+            FROM order_items oi
+            LEFT JOIN products p ON p.id = oi.product_id
+            WHERE oi.order_id IN (:ids)
+            ORDER BY oi.id
+            """)
+            .param("ids", idList)
+            .query((rs, row) -> {
+                UUID oid = rs.getObject("order_id", UUID.class);
+                String name = rs.getString("product_name_snapshot");
+                int qty = rs.getInt("quantity");
+                String imageUrl = rs.getString("image_url");
+                String label = qty > 1 ? name + " ×" + qty : name;
+                itemLabels.computeIfAbsent(oid, k -> new ArrayList<>()).add(label);
+                if (imageUrl != null && !imageUrl.isBlank()) {
+                    thumbnails.putIfAbsent(oid, imageUrl);
+                }
+                return null;
+            })
+            .list();
+
+        sql.sql("""
+            SELECT b.order_id, s.name AS service_name, b.pet_name_snapshot, s.image_url
+            FROM bookings b
+            JOIN pet_services s ON s.id = b.service_id
+            WHERE b.order_id IN (:ids)
+            ORDER BY b.booking_date, b.start_time, b.id
+            """)
+            .param("ids", idList)
+            .query((rs, row) -> {
+                UUID oid = rs.getObject("order_id", UUID.class);
+                String serviceName = rs.getString("service_name");
+                String petName = rs.getString("pet_name_snapshot");
+                String imageUrl = rs.getString("image_url");
+                String label = (petName != null && !petName.isBlank())
+                    ? serviceName + " (Bé " + petName + ")"
+                    : serviceName;
+                itemLabels.computeIfAbsent(oid, k -> new ArrayList<>()).add(label);
+                if (imageUrl != null && !imageUrl.isBlank()) {
+                    thumbnails.putIfAbsent(oid, imageUrl);
+                }
+                return null;
+            })
+            .list();
+
+        Map<UUID, AttachedOrder> result = new LinkedHashMap<>();
+        for (OrderRow row : rows) {
+            List<String> labels = itemLabels.getOrDefault(row.id(), List.of());
+            String summaryText;
+            if (labels.isEmpty()) {
+                summaryText = "Đơn hàng PetCare";
+            } else if (labels.size() == 1) {
+                summaryText = labels.get(0);
+            } else {
+                summaryText = labels.get(0) + " và " + (labels.size() - 1) + " mục khác";
+            }
+
+            String fulfillmentStatus = resolveFulfillmentStatus(row);
+            String paymentMethod = resolveEffectivePaymentMethod(row);
+            String paymentStatus = resolvePaymentStatus(row);
+
+            result.put(row.id(), new AttachedOrder(
+                row.id(),
+                row.orderCode(),
+                row.status(),
+                fulfillmentStatus,
+                row.refundStatus(),
+                paymentStatus,
+                paymentMethod,
+                row.orderType(),
+                row.totalAmount(),
+                row.createdAt(),
+                labels.size(),
+                summaryText,
+                thumbnails.get(row.id())
+            ));
+        }
+        return result;
+    }
+
+    private static String resolveFulfillmentStatus(OrderRow row) {
+        if ("CANCELLED".equals(row.status()) || "FAILED".equals(row.status())) return "CANCELLED";
+        if (row.fulfillmentStatus() != null) return row.fulfillmentStatus();
+        return "COMPLETED".equals(row.status()) ? "DELIVERED" : "PENDING";
+    }
+
+    private static String resolveEffectivePaymentMethod(OrderRow row) {
+        if ("PAY_AT_STORE".equals(row.paymentMethod())
+            && "HOME_DELIVERY".equals(row.deliveryMethod())
+            && "PRODUCT_ONLY".equals(row.orderType())) {
+            return "COD";
+        }
+        return row.paymentMethod();
+    }
+
+    private static String resolvePaymentStatus(OrderRow row) {
+        if (row.refundStatus() != null) {
+            return "REFUNDED".equals(row.refundStatus()) ? "REFUNDED" : "REFUND_PENDING";
+        }
+        boolean recognizesRevenue = "PAID".equals(row.status())
+            || "COMPLETED".equals(row.status())
+            || ("PROCESSING".equals(row.status()) && row.hasSuccessPayment());
+        if (recognizesRevenue) return "PAID";
+        if ("FAILED".equals(row.status())) return "FAILED";
+        if ("CANCELLED".equals(row.status())) return "CANCELLED";
+        return "UNPAID";
     }
 
     void acknowledgeHandoff(UUID id) {

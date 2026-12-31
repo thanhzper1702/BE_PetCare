@@ -9,6 +9,7 @@ import com.petcare.o2o.module.catalog.CatalogDtos.ComboPackageDto;
 import com.petcare.o2o.module.catalog.CatalogDtos.PetServiceDto;
 import com.petcare.o2o.module.catalog.CatalogDtos.ProductDto;
 import com.petcare.o2o.module.catalog.CatalogDtos.ReviewItemDto;
+import com.petcare.o2o.module.media.MediaAttachmentCodec;
 import com.petcare.o2o.module.order.Order;
 import com.petcare.o2o.module.order.OrderItem;
 import com.petcare.o2o.module.review.Review;
@@ -37,6 +38,7 @@ public class CatalogService {
     private final ComboPackageRepository comboPackageRepository;
     private final ReviewRepository reviewRepository;
     private final UserRepository userRepository;
+    private final MediaAttachmentCodec mediaAttachmentCodec;
 
     private final FlashSaleService sales;
 
@@ -46,7 +48,8 @@ public class CatalogService {
         PetServiceRepository petServiceRepository,
         ComboPackageRepository comboPackageRepository,
         ReviewRepository reviewRepository,
-        UserRepository userRepository
+        UserRepository userRepository,
+        MediaAttachmentCodec mediaAttachmentCodec
     ) {
         this.sales = sales;
         this.productRepository = productRepository;
@@ -54,6 +57,7 @@ public class CatalogService {
         this.comboPackageRepository = comboPackageRepository;
         this.reviewRepository = reviewRepository;
         this.userRepository = userRepository;
+        this.mediaAttachmentCodec = mediaAttachmentCodec;
     }
 
     public PaginatedResponse<ProductDto> getProducts(
@@ -254,6 +258,7 @@ public class CatalogService {
                 r.getRating(),
                 r.getComment(),
                 Boolean.TRUE.equals(r.getVerifiedPurchase()),
+                mediaAttachmentCodec.fromJson(r.getMediaJson()),
                 r.getCreatedAt()
             ))
             .toList();

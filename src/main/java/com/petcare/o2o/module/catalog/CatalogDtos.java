@@ -1,5 +1,6 @@
 package com.petcare.o2o.module.catalog;
 
+import com.petcare.o2o.module.media.MediaDtos.MediaAttachmentDto;
 import com.petcare.o2o.module.media.R2StorageService;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
@@ -19,6 +20,7 @@ public final class CatalogDtos {
         int rating,
         String comment,
         boolean verifiedPurchase,
+        List<MediaAttachmentDto> media,
         LocalDateTime createdAt
     ) {}
 

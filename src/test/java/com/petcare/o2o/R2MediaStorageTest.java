@@ -5,7 +5,10 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.petcare.o2o.common.exception.ApiException;
 import com.petcare.o2o.common.exception.BadRequestException;
+import com.petcare.o2o.common.exception.ForbiddenException;
 import com.petcare.o2o.config.AppProperties;
+import com.petcare.o2o.module.media.MediaDtos.MediaAttachmentDto;
+import com.petcare.o2o.module.media.MediaDtos.MediaAttachmentInput;
 import com.petcare.o2o.module.media.MediaDtos.PresignUploadRequest;
 import com.petcare.o2o.module.media.MediaDtos.PresignUploadResponse;
 import com.petcare.o2o.module.media.R2StorageService;
@@ -281,6 +284,62 @@ class R2MediaStorageTest {
             );
             assertThat(legacy).isEqualTo("/images/prod-kibble-dog.webp");
             assertThat(R2StorageService.extractObjectKey(legacy)).isNull();
+        } finally {
+            service.close();
+        }
+    }
+
+    @Test
+    void supportsUserMediaImagesAndVideosUpTo10MbForChatAndReviews() throws Exception {
+        R2StorageService service = createService(true);
+        try {
+            // 10MB video in chat allowed for CUSTOMER and STAFF
+            PresignUploadResponse chatVideo = service.createUserMediaPresignedUpload(
+                new PresignUploadRequest("clip-be-corgi.mp4", "video/mp4", 10L * 1024 * 1024, "chat"),
+                "CUSTOMER"
+            );
+            assertThat(chatVideo.objectKey()).matches("^chat/\\d{4}/\\d{2}/[a-f0-9]{12}-clip-be-corgi\\.mp4$");
+            assertThat(chatVideo.requiredHeaders()).containsEntry("Content-Type", "video/mp4");
+
+            // Upload video directly to mock R2 and verify via HEAD
+            HttpClient http = HttpClient.newHttpClient();
+            HttpResponse<Void> putResp = http.send(
+                HttpRequest.newBuilder()
+                    .uri(URI.create(chatVideo.presignedUrl()))
+                    .header("Content-Type", "video/mp4")
+                    .PUT(HttpRequest.BodyPublishers.ofByteArray("fake-mp4-binary".getBytes()))
+                    .build(),
+                HttpResponse.BodyHandlers.discarding()
+            );
+            assertThat(putResp.statusCode()).isEqualTo(200);
+
+            List<MediaAttachmentDto> verified = service.validateAndVerifyUserMediaAttachments(
+                List.of(new MediaAttachmentInput(chatVideo.objectKey(), null, "video/mp4", "clip-be-corgi.mp4", 15L)),
+                "chat",
+                5
+            );
+            assertThat(verified).hasSize(1);
+            assertThat(verified.get(0).mediaType()).isEqualTo("VIDEO");
+            assertThat(verified.get(0).url()).isEqualTo("https://pub-demo.r2.dev/" + chatVideo.objectKey());
+
+            // > 10MB rejected for chat & reviews
+            assertThatThrownBy(() -> service.createUserMediaPresignedUpload(
+                new PresignUploadRequest("too-big.mp4", "video/mp4", 10L * 1024 * 1024 + 1, "reviews"),
+                "CUSTOMER"
+            )).isInstanceOf(BadRequestException.class).hasMessageContaining("10MB");
+
+            // STAFF cannot upload to reviews folder
+            assertThatThrownBy(() -> service.createUserMediaPresignedUpload(
+                new PresignUploadRequest("rev.png", "image/png", 1024L, "reviews"),
+                "STAFF"
+            )).isInstanceOf(ForbiddenException.class);
+
+            // Folder mismatch rejected on verification
+            assertThatThrownBy(() -> service.validateAndVerifyUserMediaAttachments(
+                List.of(new MediaAttachmentInput(chatVideo.objectKey(), null, "video/mp4", "clip.mp4", 15L)),
+                "reviews",
+                5
+            )).isInstanceOf(BadRequestException.class);
         } finally {
             service.close();
         }

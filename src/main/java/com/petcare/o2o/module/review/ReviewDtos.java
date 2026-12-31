@@ -1,9 +1,11 @@
 package com.petcare.o2o.module.review;
 
+import com.petcare.o2o.module.media.MediaDtos.MediaAttachmentInput;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Size;
+import java.util.List;
 
 public final class ReviewDtos {
 
@@ -20,7 +22,8 @@ public final class ReviewDtos {
         int rating,
         @NotBlank(message = "Vui lòng nhập nội dung đánh giá")
         @Size(min = 5, max = 1000, message = "Nội dung đánh giá từ 5 đến 1000 ký tự")
-        String comment
+        String comment,
+        List<MediaAttachmentInput> media
     ) {}
 
     public record UpdateReviewRequest(
@@ -29,6 +32,7 @@ public final class ReviewDtos {
         int rating,
         @NotBlank(message = "Vui lòng nhập nội dung đánh giá")
         @Size(min = 5, max = 1000, message = "Nội dung đánh giá từ 5 đến 1000 ký tự")
-        String comment
+        String comment,
+        List<MediaAttachmentInput> media
     ) {}
 }

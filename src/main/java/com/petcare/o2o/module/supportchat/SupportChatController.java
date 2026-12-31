@@ -1,6 +1,10 @@
 package com.petcare.o2o.module.supportchat;
 
 import com.petcare.o2o.common.security.UserPrincipal;
+import com.petcare.o2o.module.supportchat.SupportChatDtos.Agent;
+import com.petcare.o2o.module.supportchat.SupportChatDtos.Alert;
+import com.petcare.o2o.module.supportchat.SupportChatDtos.Assignment;
+import com.petcare.o2o.module.supportchat.SupportChatDtos.AttachedOrder;
 import com.petcare.o2o.module.supportchat.SupportChatDtos.Conversation;
 import com.petcare.o2o.module.supportchat.SupportChatDtos.CustomerThread;
 import com.petcare.o2o.module.supportchat.SupportChatDtos.InboxPage;
@@ -8,9 +12,6 @@ import com.petcare.o2o.module.supportchat.SupportChatDtos.MarkRead;
 import com.petcare.o2o.module.supportchat.SupportChatDtos.Message;
 import com.petcare.o2o.module.supportchat.SupportChatDtos.MessagePage;
 import com.petcare.o2o.module.supportchat.SupportChatDtos.SendMessage;
-import com.petcare.o2o.module.supportchat.SupportChatDtos.Agent;
-import com.petcare.o2o.module.supportchat.SupportChatDtos.Alert;
-import com.petcare.o2o.module.supportchat.SupportChatDtos.Assignment;
 import com.petcare.o2o.module.supportchat.SupportChatDtos.Filter;
 import jakarta.validation.Valid;
 import java.util.List;
@@ -41,6 +42,12 @@ public class SupportChatController {
     @PreAuthorize("hasRole('CUSTOMER')")
     public ResponseEntity<CustomerThread> customer(@AuthenticationPrincipal UserPrincipal actor) {
         return privateResponse(chat.customer(actor.getId()));
+    }
+
+    @GetMapping("/customer/recent-orders")
+    @PreAuthorize("hasRole('CUSTOMER')")
+    public ResponseEntity<List<AttachedOrder>> recentCustomerOrders(@AuthenticationPrincipal UserPrincipal actor) {
+        return privateResponse(chat.recentCustomerOrders(actor.getId()));
     }
 
     @GetMapping("/customer/messages")

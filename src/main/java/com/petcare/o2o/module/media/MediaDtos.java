@@ -30,4 +30,21 @@ public final class MediaDtos {
         List<String> allowedContentTypes,
         String publicBaseUrl
     ) {}
+
+    public record MediaAttachmentInput(
+        String objectKey,
+        String url,
+        String contentType,
+        String fileName,
+        Long fileSize
+    ) {}
+
+    public record MediaAttachmentDto(
+        String objectKey,
+        String url,
+        String mediaType,
+        String contentType,
+        String fileName,
+        Long fileSize
+    ) {}
 }

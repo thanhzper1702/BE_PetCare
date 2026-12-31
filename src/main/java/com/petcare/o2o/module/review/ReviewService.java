@@ -13,6 +13,9 @@ import com.petcare.o2o.module.catalog.PetService;
 import com.petcare.o2o.module.catalog.PetServiceRepository;
 import com.petcare.o2o.module.catalog.Product;
 import com.petcare.o2o.module.catalog.ProductRepository;
+import com.petcare.o2o.module.media.MediaAttachmentCodec;
+import com.petcare.o2o.module.media.MediaDtos.MediaAttachmentDto;
+import com.petcare.o2o.module.media.R2StorageService;
 import com.petcare.o2o.module.order.Order;
 import com.petcare.o2o.module.order.OrderItemRepository;
 import com.petcare.o2o.module.order.OrderRepository;
@@ -33,6 +36,8 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 public class ReviewService {
 
+    private static final int MAX_REVIEW_MEDIA_FILES = 5;
+
     private final ReviewRepository reviewRepository;
     private final CatalogService catalogService;
     private final ProductRepository productRepository;
@@ -41,6 +46,8 @@ public class ReviewService {
     private final OrderItemRepository orderItemRepository;
     private final BookingRepository bookingRepository;
     private final UserRepository userRepository;
+    private final R2StorageService r2StorageService;
+    private final MediaAttachmentCodec mediaAttachmentCodec;
 
     public ReviewService(
         ReviewRepository reviewRepository,
@@ -50,7 +57,9 @@ public class ReviewService {
         OrderRepository orderRepository,
         OrderItemRepository orderItemRepository,
         BookingRepository bookingRepository,
-        UserRepository userRepository
+        UserRepository userRepository,
+        R2StorageService r2StorageService,
+        MediaAttachmentCodec mediaAttachmentCodec
     ) {
         this.reviewRepository = reviewRepository;
         this.catalogService = catalogService;
@@ -60,6 +69,8 @@ public class ReviewService {
         this.orderItemRepository = orderItemRepository;
         this.bookingRepository = bookingRepository;
         this.userRepository = userRepository;
+        this.r2StorageService = r2StorageService;
+        this.mediaAttachmentCodec = mediaAttachmentCodec;
     }
 
     @Transactional(readOnly = true)
@@ -95,6 +106,11 @@ public class ReviewService {
         if ("PRODUCT".equals(type)) {
             Product product = catalogService.resolveProduct(request.targetId());
             UUID verifiedOrderId = resolveEligibleOrderIdForProduct(userId, product.getId(), request.orderId());
+            List<MediaAttachmentDto> verifiedMedia = r2StorageService.validateAndVerifyUserMediaAttachments(
+                request.media(),
+                "reviews",
+                MAX_REVIEW_MEDIA_FILES
+            );
 
             Review review = new Review();
             review.setUserId(userId);
@@ -104,6 +120,7 @@ public class ReviewService {
             review.setRating(request.rating());
             review.setComment(trimmedComment);
             review.setVerifiedPurchase(true);
+            review.setMediaJson(mediaAttachmentCodec.toJson(verifiedMedia));
             Review saved = reviewRepository.saveAndFlush(review);
 
             recalculateProductRating(product.getId());
@@ -111,6 +128,11 @@ public class ReviewService {
         } else {
             PetService service = catalogService.resolveService(request.targetId());
             UUID verifiedOrderId = resolveEligibleOrderIdForService(userId, service.getId(), request.orderId());
+            List<MediaAttachmentDto> verifiedMedia = r2StorageService.validateAndVerifyUserMediaAttachments(
+                request.media(),
+                "reviews",
+                MAX_REVIEW_MEDIA_FILES
+            );
 
             Review review = new Review();
             review.setUserId(userId);
@@ -120,6 +142,7 @@ public class ReviewService {
             review.setRating(request.rating());
             review.setComment(trimmedComment);
             review.setVerifiedPurchase(true);
+            review.setMediaJson(mediaAttachmentCodec.toJson(verifiedMedia));
             Review saved = reviewRepository.saveAndFlush(review);
 
             recalculateServiceRating(service.getId());
@@ -141,9 +164,30 @@ public class ReviewService {
             throw new BadRequestException("Vui lòng nhập nội dung đánh giá tối thiểu 5 ký tự.");
         }
 
+        List<MediaAttachmentDto> removedMedia = List.of();
+        if (request.media() != null) {
+            List<MediaAttachmentDto> previousMedia = mediaAttachmentCodec.fromJson(review.getMediaJson());
+            List<MediaAttachmentDto> verifiedMedia = r2StorageService.validateAndVerifyUserMediaAttachments(
+                request.media(),
+                "reviews",
+                MAX_REVIEW_MEDIA_FILES
+            );
+            Set<String> keptKeys = verifiedMedia.stream()
+                .map(MediaAttachmentDto::objectKey)
+                .collect(Collectors.toSet());
+            removedMedia = previousMedia.stream()
+                .filter(m -> m.objectKey() != null && !keptKeys.contains(m.objectKey()))
+                .toList();
+            review.setMediaJson(mediaAttachmentCodec.toJson(verifiedMedia));
+        }
+
         review.setRating(request.rating());
         review.setComment(trimmedComment);
         Review saved = reviewRepository.saveAndFlush(review);
+
+        for (MediaAttachmentDto removed : removedMedia) {
+            r2StorageService.deleteObjectQuietly(removed.objectKey());
+        }
 
         if ("PRODUCT".equals(review.getTargetType()) && review.getProductId() != null) {
             recalculateProductRating(review.getProductId());
@@ -167,9 +211,14 @@ public class ReviewService {
         String targetType = review.getTargetType();
         UUID productId = review.getProductId();
         UUID serviceId = review.getServiceId();
+        List<MediaAttachmentDto> mediaToDelete = mediaAttachmentCodec.fromJson(review.getMediaJson());
 
         reviewRepository.delete(review);
         reviewRepository.flush();
+
+        for (MediaAttachmentDto media : mediaToDelete) {
+            r2StorageService.deleteObjectQuietly(media.objectKey());
+        }
 
         if ("PRODUCT".equals(targetType) && productId != null) {
             recalculateProductRating(productId);
@@ -342,6 +391,7 @@ public class ReviewService {
             r.getRating(),
             r.getComment(),
             Boolean.TRUE.equals(r.getVerifiedPurchase()),
+            mediaAttachmentCodec.fromJson(r.getMediaJson()),
             r.getCreatedAt()
         );
     }

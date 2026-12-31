@@ -2,7 +2,10 @@ package com.petcare.o2o.module.media;
 
 import com.petcare.o2o.common.exception.ApiException;
 import com.petcare.o2o.common.exception.BadRequestException;
+import com.petcare.o2o.common.exception.ForbiddenException;
 import com.petcare.o2o.config.AppProperties;
+import com.petcare.o2o.module.media.MediaDtos.MediaAttachmentDto;
+import com.petcare.o2o.module.media.MediaDtos.MediaAttachmentInput;
 import com.petcare.o2o.module.media.MediaDtos.MediaUploadConfigDto;
 import com.petcare.o2o.module.media.MediaDtos.PresignUploadRequest;
 import com.petcare.o2o.module.media.MediaDtos.PresignUploadResponse;
@@ -12,6 +15,8 @@ import java.text.Normalizer;
 import java.time.Duration;
 import java.time.LocalDate;
 import java.time.ZoneId;
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -47,8 +52,10 @@ public class R2StorageService {
     private static final ZoneId VN_ZONE = ZoneId.of("Asia/Ho_Chi_Minh");
     private static final long DEFAULT_MAX_FILE_SIZE_BYTES = 5L * 1024 * 1024;
     private static final long DEFAULT_PRESIGN_EXPIRATION_SECONDS = 300L;
+    public static final long USER_MEDIA_MAX_FILE_SIZE_BYTES = 10L * 1024 * 1024; // 10MB
 
     public static final Set<String> ALLOWED_FOLDERS = Set.of("products", "services");
+    public static final Set<String> USER_MEDIA_FOLDERS = Set.of("chat", "reviews");
 
     public static final Map<String, List<String>> ALLOWED_MIME_EXTENSIONS = Map.of(
         "image/jpeg", List.of("jpg", "jpeg"),
@@ -56,6 +63,29 @@ public class R2StorageService {
         "image/webp", List.of("webp"),
         "image/gif", List.of("gif"),
         "image/avif", List.of("avif")
+    );
+
+    public static final Map<String, List<String>> ALLOWED_USER_MEDIA_MIME_EXTENSIONS = Map.ofEntries(
+        Map.entry("image/jpeg", List.of("jpg", "jpeg")),
+        Map.entry("image/png", List.of("png")),
+        Map.entry("image/webp", List.of("webp")),
+        Map.entry("image/gif", List.of("gif")),
+        Map.entry("image/avif", List.of("avif")),
+        Map.entry("video/mp4", List.of("mp4")),
+        Map.entry("video/webm", List.of("webm")),
+        Map.entry("video/quicktime", List.of("mov"))
+    );
+
+    private static final Map<String, String> EXTENSION_TO_MIME = Map.ofEntries(
+        Map.entry("jpg", "image/jpeg"),
+        Map.entry("jpeg", "image/jpeg"),
+        Map.entry("png", "image/png"),
+        Map.entry("webp", "image/webp"),
+        Map.entry("gif", "image/gif"),
+        Map.entry("avif", "image/avif"),
+        Map.entry("mp4", "video/mp4"),
+        Map.entry("webm", "video/webm"),
+        Map.entry("mov", "video/quicktime")
     );
 
     private static final List<String> ALLOWED_CONTENT_TYPE_LIST = List.of(
@@ -66,8 +96,24 @@ public class R2StorageService {
         "image/avif"
     );
 
+    private static final List<String> ALLOWED_USER_MEDIA_CONTENT_TYPE_LIST = List.of(
+        "image/jpeg",
+        "image/png",
+        "image/webp",
+        "image/gif",
+        "image/avif",
+        "video/mp4",
+        "video/webm",
+        "video/quicktime"
+    );
+
     private static final Pattern SAFE_R2_OBJECT_KEY = Pattern.compile(
         "^(products|services)/[a-zA-Z0-9][a-zA-Z0-9/_.-]{1,420}\\.(jpg|jpeg|png|webp|gif|avif)$",
+        Pattern.CASE_INSENSITIVE
+    );
+
+    private static final Pattern SAFE_USER_MEDIA_OBJECT_KEY = Pattern.compile(
+        "^(chat|reviews)/[a-zA-Z0-9][a-zA-Z0-9/_.-]{1,420}\\.(jpg|jpeg|png|webp|gif|avif|mp4|webm|mov)$",
         Pattern.CASE_INSENSITIVE
     );
 
@@ -98,6 +144,269 @@ public class R2StorageService {
             ALLOWED_CONTENT_TYPE_LIST,
             resolvePublicBaseUrl()
         );
+    }
+
+    public MediaUploadConfigDto getUserMediaUploadConfig() {
+        return new MediaUploadConfigDto(
+            isConfigured(),
+            USER_MEDIA_MAX_FILE_SIZE_BYTES,
+            resolvePresignExpirationSeconds(),
+            ALLOWED_USER_MEDIA_CONTENT_TYPE_LIST,
+            resolvePublicBaseUrl()
+        );
+    }
+
+    public String resolvePublicMediaUrl(String objectKey) {
+        if (objectKey == null || objectKey.isBlank()) {
+            return "";
+        }
+        String trimmed = objectKey.trim();
+        if (trimmed.startsWith("http://") || trimmed.startsWith("https://") || trimmed.startsWith("/")) {
+            return trimmed;
+        }
+        String publicBase = resolvePublicBaseUrl();
+        return publicBase.isBlank() ? trimmed : publicBase + "/" + trimmed;
+    }
+
+    public PresignUploadResponse createUserMediaPresignedUpload(PresignUploadRequest req, String actorRole) {
+        if (req == null) {
+            throw new BadRequestException("Thiếu thông tin tệp cần tải lên.");
+        }
+        if (!isConfigured()) {
+            throw new ApiException(
+                HttpStatus.SERVICE_UNAVAILABLE,
+                "Cloudflare R2 chưa được cấu hình trên máy chủ (thiếu R2_ACCOUNT_ID / R2_ACCESS_KEY_ID / R2_SECRET_ACCESS_KEY / R2_BUCKET_NAME)."
+            );
+        }
+
+        String folder = (req.folder() == null || req.folder().isBlank())
+            ? ""
+            : req.folder().trim().toLowerCase(Locale.ROOT);
+        if (!USER_MEDIA_FOLDERS.contains(folder)) {
+            throw new BadRequestException("Thư mục lưu tệp không hợp lệ (chỉ hỗ trợ chat hoặc reviews).");
+        }
+        String role = actorRole != null ? actorRole.trim().toUpperCase(Locale.ROOT) : "";
+        if ("reviews".equals(folder) && !"CUSTOMER".equals(role) && !"ADMIN".equals(role)) {
+            throw new ForbiddenException("Chỉ khách hàng mới có thể tải ảnh/video đánh giá.");
+        }
+        if ("chat".equals(folder) && !Set.of("CUSTOMER", "STAFF", "ADMIN").contains(role)) {
+            throw new ForbiddenException("Tài khoản không có quyền tải tệp trong cuộc hội thoại.");
+        }
+
+        String mimeType = normalizeMimeType(req.contentType());
+        List<String> allowedExts = ALLOWED_USER_MEDIA_MIME_EXTENSIONS.get(mimeType);
+        if (allowedExts == null) {
+            throw new BadRequestException(
+                "Định dạng tệp không được hỗ trợ. Chỉ chấp nhận ảnh (JPG, PNG, WEBP, GIF, AVIF) và video (MP4, WEBM, MOV)."
+            );
+        }
+
+        if (req.fileSize() == null || req.fileSize() <= 0) {
+            throw new BadRequestException("Dung lượng tệp phải lớn hơn 0 byte.");
+        }
+        if (req.fileSize() > USER_MEDIA_MAX_FILE_SIZE_BYTES) {
+            throw new BadRequestException("Dung lượng tệp vượt quá giới hạn tối đa 10MB.");
+        }
+
+        if (req.fileName() == null || req.fileName().isBlank()) {
+            throw new BadRequestException("Tên tệp không được để trống.");
+        }
+        String baseName = extractBaseName(req.fileName());
+        int lastDot = baseName.lastIndexOf('.');
+        if (lastDot <= 0 || lastDot >= baseName.length() - 1) {
+            throw new BadRequestException(
+                "Tên tệp phải có phần mở rộng hợp lệ (.jpg, .png, .webp, .gif, .avif, .mp4, .webm, .mov)."
+            );
+        }
+        String rawStem = baseName.substring(0, lastDot);
+        String ext = baseName.substring(lastDot + 1).toLowerCase(Locale.ROOT);
+        if (!allowedExts.contains(ext)) {
+            throw new BadRequestException(
+                "Phần mở rộng '." + ext + "' không khớp với định dạng MIME '" + mimeType + "'."
+            );
+        }
+
+        String safeStem = sanitizeStem(rawStem);
+        LocalDate today = LocalDate.now(VN_ZONE);
+        String shortUuid = UUID.randomUUID().toString().replace("-", "").substring(0, 12);
+        String objectKey = "%s/%04d/%02d/%s-%s.%s".formatted(
+            folder,
+            today.getYear(),
+            today.getMonthValue(),
+            shortUuid,
+            safeStem,
+            ext
+        );
+
+        long expirationSeconds = resolvePresignExpirationSeconds();
+        try {
+            PutObjectRequest putObjectRequest = PutObjectRequest.builder()
+                .bucket(resolveBucketName())
+                .key(objectKey)
+                .contentType(mimeType)
+                .build();
+
+            PutObjectPresignRequest presignRequest = PutObjectPresignRequest.builder()
+                .signatureDuration(Duration.ofSeconds(expirationSeconds))
+                .putObjectRequest(putObjectRequest)
+                .build();
+
+            PresignedPutObjectRequest presigned = getPresigner().presignPutObject(presignRequest);
+            String publicBase = resolvePublicBaseUrl();
+            String publicUrl = publicBase.isBlank() ? null : publicBase + "/" + objectKey;
+
+            return new PresignUploadResponse(
+                presigned.url().toString(),
+                objectKey,
+                publicUrl,
+                "PUT",
+                Map.of("Content-Type", mimeType),
+                expirationSeconds
+            );
+        } catch (SdkException ex) {
+            log.error("[R2] Không thể tạo Presigned URL cho key {}: {}", objectKey, ex.getMessage());
+            throw new ApiException(HttpStatus.BAD_GATEWAY, "Không thể tạo Presigned URL Cloudflare R2: " + ex.getMessage());
+        }
+    }
+
+    public List<MediaAttachmentDto> validateAndVerifyUserMediaAttachments(
+        List<MediaAttachmentInput> inputs,
+        String expectedFolder,
+        int maxCount
+    ) {
+        if (inputs == null || inputs.isEmpty()) {
+            return List.of();
+        }
+        if (inputs.size() > maxCount) {
+            throw new BadRequestException("Chỉ được đính kèm tối đa " + maxCount + " ảnh/video.");
+        }
+
+        String publicBase = resolvePublicBaseUrl();
+        Set<String> seenKeys = new LinkedHashSet<>();
+        List<MediaAttachmentDto> verified = new ArrayList<>();
+
+        for (MediaAttachmentInput input : inputs) {
+            if (input == null) {
+                throw new BadRequestException("Thông tin tệp đính kèm không hợp lệ.");
+            }
+            String candidate = (input.objectKey() != null && !input.objectKey().isBlank())
+                ? input.objectKey().trim()
+                : (input.url() != null ? input.url().trim() : "");
+            if (candidate.isBlank() || candidate.length() > 500) {
+                throw new BadRequestException("Object Key tệp đính kèm không hợp lệ.");
+            }
+            String lower = candidate.toLowerCase(Locale.ROOT);
+            if (lower.startsWith("javascript:")
+                || lower.startsWith("vbscript:")
+                || lower.startsWith("data:")
+                || lower.startsWith("blob:")
+                || lower.startsWith("file:")
+                || candidate.contains("..")
+                || candidate.chars().anyMatch(ch -> ch < 32 || ch == 127)) {
+                throw new BadRequestException("Đường dẫn tệp đính kèm không hợp lệ.");
+            }
+            if (!publicBase.isBlank() && lower.startsWith(publicBase.toLowerCase(Locale.ROOT) + "/")) {
+                candidate = candidate.substring(publicBase.length() + 1);
+            }
+            if (!isUserMediaObjectKey(candidate)) {
+                throw new BadRequestException(
+                    "Object Key tệp đính kèm không hợp lệ (chỉ chấp nhận ảnh JPG/PNG/WEBP/GIF/AVIF hoặc video MP4/WEBM/MOV)."
+                );
+            }
+            if (!candidate.startsWith(expectedFolder + "/")) {
+                throw new BadRequestException("Object Key tệp phải nằm trong thư mục '" + expectedFolder + "/'.");
+            }
+            if (input.fileSize() != null && (input.fileSize() <= 0 || input.fileSize() > USER_MEDIA_MAX_FILE_SIZE_BYTES)) {
+                throw new BadRequestException("Dung lượng mỗi ảnh/video tối đa 10MB.");
+            }
+            if (!seenKeys.add(candidate)) {
+                continue;
+            }
+
+            String ext = candidate.substring(candidate.lastIndexOf('.') + 1).toLowerCase(Locale.ROOT);
+            String inferredMime = EXTENSION_TO_MIME.getOrDefault(ext, "application/octet-stream");
+            String declaredMime = normalizeMimeType(input.contentType());
+            if (!declaredMime.isBlank()) {
+                List<String> extsForMime = ALLOWED_USER_MEDIA_MIME_EXTENSIONS.get(declaredMime);
+                if (extsForMime == null || !extsForMime.contains(ext)) {
+                    throw new BadRequestException("Định dạng tệp không khớp với phần mở rộng '." + ext + "'.");
+                }
+            }
+
+            VerifiedR2Metadata meta = verifyUserMediaObjectOnR2(candidate);
+            String finalMime = meta != null ? meta.contentType() : (!declaredMime.isBlank() ? declaredMime : inferredMime);
+            Long finalSize = meta != null ? meta.contentLength() : input.fileSize();
+            String mediaType = finalMime.startsWith("video/") ? "VIDEO" : "IMAGE";
+            String safeFileName = sanitizeDisplayFileName(input.fileName(), candidate);
+
+            verified.add(new MediaAttachmentDto(
+                candidate,
+                resolvePublicMediaUrl(candidate),
+                mediaType,
+                finalMime,
+                safeFileName,
+                finalSize
+            ));
+        }
+
+        return verified;
+    }
+
+    private record VerifiedR2Metadata(String contentType, long contentLength) {}
+
+    private VerifiedR2Metadata verifyUserMediaObjectOnR2(String objectKey) {
+        if (!isConfigured()) {
+            log.info("[R2] R2 chưa cấu hình — bỏ qua bước HeadObject kiểm tra tồn tại cho key {}", objectKey);
+            return null;
+        }
+
+        try {
+            HeadObjectResponse head = getS3Client().headObject(
+                HeadObjectRequest.builder()
+                    .bucket(resolveBucketName())
+                    .key(objectKey)
+                    .build()
+            );
+
+            Long contentLength = head.contentLength();
+            if (contentLength == null || contentLength <= 0 || contentLength > USER_MEDIA_MAX_FILE_SIZE_BYTES) {
+                deleteObjectQuietly(objectKey);
+                throw new BadRequestException("Tệp trên Cloudflare R2 có dung lượng không hợp lệ (tối đa 10MB).");
+            }
+
+            String uploadedMime = normalizeMimeType(head.contentType());
+            if (!ALLOWED_USER_MEDIA_MIME_EXTENSIONS.containsKey(uploadedMime)) {
+                deleteObjectQuietly(objectKey);
+                throw new BadRequestException(
+                    "Tệp đã tải lên R2 không phải ảnh hoặc video hợp lệ (Content-Type: " + head.contentType() + ")."
+                );
+            }
+            return new VerifiedR2Metadata(uploadedMime, contentLength);
+        } catch (NoSuchKeyException ex) {
+            throw new BadRequestException(
+                "Tệp chưa được tải lên Cloudflare R2 (không tìm thấy Object Key: " + objectKey + ")."
+            );
+        } catch (S3Exception ex) {
+            if (ex.statusCode() == 404) {
+                throw new BadRequestException(
+                    "Tệp chưa được tải lên Cloudflare R2 (không tìm thấy Object Key: " + objectKey + ")."
+                );
+            }
+            log.warn("[R2] Lỗi HeadObject cho key {} (HTTP {}): {}", objectKey, ex.statusCode(), ex.getMessage());
+            throw new ApiException(HttpStatus.BAD_GATEWAY, "Không thể xác minh tệp trên Cloudflare R2.");
+        } catch (SdkException ex) {
+            log.warn("[R2] Lỗi kết nối khi xác minh key {}: {}", objectKey, ex.getMessage());
+            throw new ApiException(HttpStatus.BAD_GATEWAY, "Không thể kết nối Cloudflare R2 để xác minh tệp.");
+        }
+    }
+
+    private String sanitizeDisplayFileName(String rawFileName, String objectKey) {
+        String source = (rawFileName != null && !rawFileName.isBlank()) ? rawFileName : objectKey;
+        String base = extractBaseName(source).replaceAll("[\\p{Cntrl}]", "").trim();
+        if (base.isBlank()) {
+            base = extractBaseName(objectKey);
+        }
+        return base.length() > 160 ? base.substring(0, 160) : base;
     }
 
     public PresignUploadResponse createPresignedUpload(PresignUploadRequest req) {
@@ -320,7 +629,7 @@ public class R2StorageService {
     }
 
     public void deleteObjectQuietly(String objectKey) {
-        if (!isConfigured() || !isR2ObjectKey(objectKey)) {
+        if (!isConfigured() || (!isR2ObjectKey(objectKey) && !isUserMediaObjectKey(objectKey))) {
             return;
         }
         try {
@@ -330,9 +639,9 @@ public class R2StorageService {
                     .key(objectKey)
                     .build()
             );
-            log.info("[R2] Đã dọn ảnh cũ trên R2: {}", objectKey);
+            log.info("[R2] Đã dọn tệp cũ trên R2: {}", objectKey);
         } catch (Exception ex) {
-            log.warn("[R2] Không thể xóa ảnh cũ {} trên R2: {}", objectKey, ex.getMessage());
+            log.warn("[R2] Không thể xóa tệp cũ {} trên R2: {}", objectKey, ex.getMessage());
         }
     }
 
@@ -349,6 +658,21 @@ public class R2StorageService {
             return false;
         }
         return SAFE_R2_OBJECT_KEY.matcher(trimmed).matches();
+    }
+
+    public static boolean isUserMediaObjectKey(String value) {
+        if (value == null || value.isBlank()) {
+            return false;
+        }
+        String trimmed = value.trim();
+        if (trimmed.startsWith("/")
+            || trimmed.startsWith("http://")
+            || trimmed.startsWith("https://")
+            || trimmed.contains("..")
+            || trimmed.contains("//")) {
+            return false;
+        }
+        return SAFE_USER_MEDIA_OBJECT_KEY.matcher(trimmed).matches();
     }
 
     public static String extractObjectKey(String storedImageUrl) {

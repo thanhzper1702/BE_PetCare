@@ -2,42 +2,60 @@ package com.petcare.o2o.module.supportchat;
 
 import com.petcare.o2o.common.exception.BadRequestException;
 import com.petcare.o2o.common.exception.ConflictException;
+import com.petcare.o2o.common.exception.ForbiddenException;
+import com.petcare.o2o.common.exception.ResourceNotFoundException;
+import com.petcare.o2o.module.media.MediaDtos.MediaAttachmentDto;
+import com.petcare.o2o.module.media.R2StorageService;
 import com.petcare.o2o.module.supportchat.SupportChatDtos.Agent;
 import com.petcare.o2o.module.supportchat.SupportChatDtos.Alert;
 import com.petcare.o2o.module.supportchat.SupportChatDtos.Assignment;
-import com.petcare.o2o.module.supportchat.SupportChatDtos.Filter;
-import org.springframework.scheduling.annotation.Scheduled;
-import com.petcare.o2o.common.exception.ForbiddenException;
-import com.petcare.o2o.common.exception.ResourceNotFoundException;
+import com.petcare.o2o.module.supportchat.SupportChatDtos.AttachedOrder;
 import com.petcare.o2o.module.supportchat.SupportChatDtos.Conversation;
 import com.petcare.o2o.module.supportchat.SupportChatDtos.CustomerThread;
+import com.petcare.o2o.module.supportchat.SupportChatDtos.Filter;
 import com.petcare.o2o.module.supportchat.SupportChatDtos.InboxPage;
 import com.petcare.o2o.module.supportchat.SupportChatDtos.Message;
 import com.petcare.o2o.module.supportchat.SupportChatDtos.MessagePage;
 import com.petcare.o2o.module.supportchat.SupportChatDtos.SendMessage;
 import com.petcare.o2o.module.supportchat.SupportChatRepository.Actor;
+import com.petcare.o2o.module.supportchat.SupportChatRepository.OrderAttachmentCheck;
 import com.petcare.o2o.module.supportchat.SupportChatRepository.Position;
+import java.time.LocalDateTime;
+import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.UUID;
+import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 @Service
 @Transactional(readOnly = true)
 public class SupportChatService {
+    private static final ZoneId VN_ZONE = ZoneId.of("Asia/Ho_Chi_Minh");
     private static final int HISTORY_LIMIT = 30;
     private static final int INBOX_LIMIT = 25;
-    private final SupportChatRepository repository;
+    private static final int MAX_CHAT_ATTACHMENTS = 5;
+    private static final int ATTACHABLE_ORDER_WINDOW_DAYS = 7;
 
-    public SupportChatService(SupportChatRepository repository) {
+    private final SupportChatRepository repository;
+    private final R2StorageService r2StorageService;
+
+    public SupportChatService(SupportChatRepository repository, R2StorageService r2StorageService) {
         this.repository = repository;
+        this.r2StorageService = r2StorageService;
     }
 
     public CustomerThread customer(UUID actorId) {
         Actor actor = authorize(actorId, true, false);
         return new CustomerThread(repository.customerSummary(actor).orElse(null));
+    }
+
+    public List<AttachedOrder> recentCustomerOrders(UUID actorId) {
+        authorize(actorId, true, false);
+        LocalDateTime cutoff = LocalDateTime.now(VN_ZONE).minusDays(ATTACHABLE_ORDER_WINDOW_DAYS);
+        return repository.findRecentCustomerOrders(actorId, cutoff);
     }
 
     public MessagePage customerMessages(UUID actorId, Long before, Long after) {
@@ -166,10 +184,17 @@ public class SupportChatService {
     }
 
     private Message append(Actor actor, UUID id, SendMessage request) {
-        String body = request.body().strip();
-        if (body.isBlank() || body.indexOf(0) >= 0) {
+        String body = request.body() == null ? "" : request.body().strip();
+        boolean hasOrder = request.attachedOrderId() != null;
+        boolean hasAttachments = request.attachments() != null && !request.attachments().isEmpty();
+
+        if (body.indexOf(0) >= 0 || (body.isBlank() && !hasOrder && !hasAttachments)) {
             throw new BadRequestException("Nội dung tin nhắn không hợp lệ.");
         }
+        if (hasOrder && !actor.customer()) {
+            throw new BadRequestException("Chỉ khách hàng mới có thể đính kèm đơn hàng đã mua.");
+        }
+
         Position position = repository.lockConversation(id).orElseThrow(SupportChatService::notFound);
         // The conversation lock orders writes and makes duplicate retries safe, including a lost HTTP response.
         return repository.findMessageByRequest(id, actor.id(), request.clientMessageId())
@@ -177,11 +202,38 @@ public class SupportChatService {
                 if (actor.support() && !actor.id().equals(position.owner())) {
                     throw new ConflictException("Chỉ người đang phụ trách mới có thể gửi tin. Bản nháp vẫn được giữ.");
                 }
+                UUID verifiedOrderId = hasOrder ? validateAttachableOrder(actor.id(), request.attachedOrderId()) : null;
+                List<MediaAttachmentDto> verifiedAttachments = r2StorageService.validateAndVerifyUserMediaAttachments(
+                    request.attachments(),
+                    "chat",
+                    MAX_CHAT_ATTACHMENTS
+                );
                 if (actor.customer() && position.resolved()) {
                     repository.changeOwner(id, actor.id(), null, "REOPEN", position);
                 }
-                return repository.insertMessage(id, position.last() + 1, actor, request.clientMessageId(), body);
+                return repository.insertMessage(
+                    id,
+                    position.last() + 1,
+                    actor,
+                    request.clientMessageId(),
+                    body,
+                    verifiedOrderId,
+                    verifiedAttachments
+                );
             });
+    }
+
+    private UUID validateAttachableOrder(UUID customerId, UUID orderId) {
+        OrderAttachmentCheck order = repository.findOrderForAttachment(orderId)
+            .orElseThrow(() -> new BadRequestException("Đơn hàng không tồn tại hoặc không thuộc tài khoản của bạn."));
+        if (!customerId.equals(order.userId())) {
+            throw new BadRequestException("Đơn hàng không tồn tại hoặc không thuộc tài khoản của bạn.");
+        }
+        LocalDateTime cutoff = LocalDateTime.now(VN_ZONE).minusDays(ATTACHABLE_ORDER_WINDOW_DAYS);
+        if (order.createdAt() == null || order.createdAt().isBefore(cutoff)) {
+            throw new BadRequestException("Chỉ hỗ trợ đính kèm đơn hàng đã mua trong vòng 7 ngày gần nhất.");
+        }
+        return order.id();
     }
 
     private MessagePage history(UUID id, UUID viewer, Long before, Long after) {

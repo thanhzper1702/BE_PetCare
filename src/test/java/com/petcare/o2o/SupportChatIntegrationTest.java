@@ -279,6 +279,123 @@ class SupportChatIntegrationTest {
         mvc.perform(get(alerts).with(user(customer))).andExpect(jsonPath("$").isEmpty());
     }
 
+    @Test
+    void recentOrdersAttachmentRespects7DayWindowAndMediaOnlyMessagesWork() throws Exception {
+        UUID recentOrderId = UUID.randomUUID();
+        UUID oldOrderId = UUID.randomUUID();
+        UUID strangerOrderId = UUID.randomUUID();
+        UUID strangerId = db.queryForObject("SELECT id FROM users WHERE email = ?", UUID.class, "minhanh@petcare.vn");
+        UUID productId = db.queryForObject("SELECT id FROM products ORDER BY code LIMIT 1", UUID.class);
+        java.time.LocalDateTime now = java.time.LocalDateTime.now();
+
+        db.update("""
+            INSERT INTO orders (id, user_id, order_code, order_type, delivery_method, status,
+                customer_name, customer_email, customer_phone, subtotal, total_amount, expires_at, created_at)
+            VALUES (?, ?, 'PC-CHAT-RECENT', 'PRODUCT_ONLY', 'HOME_DELIVERY', 'PAID',
+                'Khách thử', 'test@example.invalid', '0900000000', 250000, 250000, ?, ?)
+            """, recentOrderId, customer.getId(), now.minusDays(2).plusMinutes(5), now.minusDays(2));
+        db.update("""
+            INSERT INTO order_items (id, order_id, product_id, product_name_snapshot, unit_price_snapshot, quantity)
+            VALUES (?, ?, ?, 'Hạt Royal Canin Test', 250000, 1)
+            """, UUID.randomUUID(), recentOrderId, productId);
+
+        db.update("""
+            INSERT INTO orders (id, user_id, order_code, order_type, delivery_method, status,
+                customer_name, customer_email, customer_phone, subtotal, total_amount, expires_at, created_at)
+            VALUES (?, ?, 'PC-CHAT-OLD', 'PRODUCT_ONLY', 'HOME_DELIVERY', 'COMPLETED',
+                'Khách thử', 'test@example.invalid', '0900000000', 180000, 180000, ?, ?)
+            """, oldOrderId, customer.getId(), now.minusDays(9).plusMinutes(5), now.minusDays(9));
+
+        db.update("""
+            INSERT INTO orders (id, user_id, order_code, order_type, delivery_method, status,
+                customer_name, customer_email, customer_phone, subtotal, total_amount, expires_at, created_at)
+            VALUES (?, ?, 'PC-CHAT-OTHER', 'PRODUCT_ONLY', 'HOME_DELIVERY', 'PAID',
+                'Khách khác', 'minhanh@petcare.vn', '0900000000', 300000, 300000, ?, ?)
+            """, strangerOrderId, strangerId, now.minusDays(1).plusMinutes(5), now.minusDays(1));
+
+        // Only the order within 7 days is returned
+        mvc.perform(get(CUSTOMER + "/recent-orders").with(user(customer)))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.length()").value(1))
+            .andExpect(jsonPath("$[0].orderCode").value("PC-CHAT-RECENT"))
+            .andExpect(jsonPath("$[0].summaryText").value("Hạt Royal Canin Test"));
+
+        // Attaching >7 days old order is rejected with 400
+        mvc.perform(post(CUSTOMER + "/messages").with(user(customer)).contentType(MediaType.APPLICATION_JSON)
+                .content(json.writeValueAsString(Map.of(
+                    "clientMessageId", UUID.randomUUID(),
+                    "body", "Kiểm tra đơn cũ",
+                    "attachedOrderId", oldOrderId
+                ))))
+            .andExpect(status().isBadRequest());
+
+        // Attaching another customer's order is rejected with 400
+        mvc.perform(post(CUSTOMER + "/messages").with(user(customer)).contentType(MediaType.APPLICATION_JSON)
+                .content(json.writeValueAsString(Map.of(
+                    "clientMessageId", UUID.randomUUID(),
+                    "body", "Đơn người khác",
+                    "attachedOrderId", strangerOrderId
+                ))))
+            .andExpect(status().isBadRequest());
+
+        // Attaching recent order + empty text succeeds and hydrates attachedOrder
+        mvc.perform(post(CUSTOMER + "/messages").with(user(customer)).contentType(MediaType.APPLICATION_JSON)
+                .content(json.writeValueAsString(Map.of(
+                    "clientMessageId", UUID.randomUUID(),
+                    "body", "",
+                    "attachedOrderId", recentOrderId
+                ))))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.attachedOrder.orderCode").value("PC-CHAT-RECENT"))
+            .andExpect(jsonPath("$.attachedOrder.totalAmount").value(250000));
+
+        // Media-only message with image & video attachments succeeds and returns preview
+        mvc.perform(post(CUSTOMER + "/messages").with(user(customer)).contentType(MediaType.APPLICATION_JSON)
+                .content(json.writeValueAsString(Map.of(
+                    "clientMessageId", UUID.randomUUID(),
+                    "body", "",
+                    "attachments", java.util.List.of(
+                        Map.of(
+                            "objectKey", "chat/2026/12/aabbccddeeff-pet-photo.webp",
+                            "contentType", "image/webp",
+                            "fileName", "pet-photo.webp",
+                            "fileSize", 512000
+                        ),
+                        Map.of(
+                            "objectKey", "chat/2026/12/112233445566-pet-clip.mp4",
+                            "contentType", "video/mp4",
+                            "fileName", "pet-clip.mp4",
+                            "fileSize", 4194304
+                        )
+                    )
+                ))))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.attachments.length()").value(2))
+            .andExpect(jsonPath("$.attachments[0].mediaType").value("IMAGE"))
+            .andExpect(jsonPath("$.attachments[1].mediaType").value("VIDEO"));
+
+        // Oversized (>10MB) attachment rejected
+        mvc.perform(post(CUSTOMER + "/messages").with(user(customer)).contentType(MediaType.APPLICATION_JSON)
+                .content(json.writeValueAsString(Map.of(
+                    "clientMessageId", UUID.randomUUID(),
+                    "body", "Video nặng quá",
+                    "attachments", java.util.List.of(
+                        Map.of(
+                            "objectKey", "chat/2026/12/112233445566-huge.mp4",
+                            "contentType", "video/mp4",
+                            "fileName", "huge.mp4",
+                            "fileSize", 11 * 1024 * 1024
+                        )
+                    )
+                ))))
+            .andExpect(status().isBadRequest());
+
+        // Conversation preview reflects media fallback when last message has empty body
+        mvc.perform(get(CUSTOMER).with(user(customer)))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.conversation.lastMessageBody").value("[2 ảnh/video]"));
+    }
+
     private String conversationId() throws Exception {
         return json.readTree(mvc.perform(get(CUSTOMER).with(user(customer))).andReturn().getResponse().getContentAsByteArray())
             .path("conversation").path("id").asText();

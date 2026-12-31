@@ -39,6 +39,9 @@ public class Review {
     @Column(name = "verified_purchase", nullable = false)
     private Boolean verifiedPurchase = false;
 
+    @Column(name = "media_json", columnDefinition = "TEXT")
+    private String mediaJson;
+
     @Column(name = "created_at", nullable = false)
     private LocalDateTime createdAt;
 
@@ -125,6 +128,14 @@ public class Review {
 
     public void setVerifiedPurchase(Boolean verifiedPurchase) {
         this.verifiedPurchase = verifiedPurchase;
+    }
+
+    public String getMediaJson() {
+        return mediaJson;
+    }
+
+    public void setMediaJson(String mediaJson) {
+        this.mediaJson = mediaJson;
     }
 
     public LocalDateTime getCreatedAt() {
