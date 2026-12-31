@@ -255,7 +255,7 @@ class BrevoEmailDeliveryTest {
         QrTokenService qrTokenService = new QrTokenService(props);
         EmailService emailService = createEmailService(props, UUID.randomUUID(), UUID.randomUUID(), qrTokenService);
 
-        emailService.sendCareReminderEmail(
+        assertThat(emailService.sendCareReminderEmail(
             "minhanh@petcare.vn",
             "Nguyễn Minh Anh",
             "VACCINE",
@@ -265,7 +265,7 @@ class BrevoEmailDeliveryTest {
             "srv_vaccine",
             "br_q1",
             "25/12/2026"
-        );
+        )).isTrue();
 
         assertThat(captured).hasSize(1);
         JsonNode json = objectMapper.readTree(captured.get(0).body());
@@ -283,9 +283,9 @@ class BrevoEmailDeliveryTest {
             UUID.randomUUID(),
             new QrTokenService(dryRunProps)
         );
-        dryRunService.sendCareReminderEmail(
+        assertThat(dryRunService.sendCareReminderEmail(
             "user@example.com", "User", "SPA", "Milo", "Q1", "Spa", "srv_1", "br_1", "25/12/2026"
-        );
+        )).isFalse();
         assertThat(captured).isEmpty();
 
         mockResponseStatus.set(401);
@@ -296,9 +296,9 @@ class BrevoEmailDeliveryTest {
             UUID.randomUUID(),
             new QrTokenService(errProps)
         );
-        errService.sendCareReminderEmail(
+        assertThat(errService.sendCareReminderEmail(
             "user@example.com", "User", "SPA", "Milo", "Q1", "Spa", "srv_1", "br_1", "25/12/2026"
-        );
+        )).isFalse();
         assertThat(captured).hasSize(1);
     }
 }

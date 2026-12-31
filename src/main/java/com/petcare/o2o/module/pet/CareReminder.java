@@ -50,6 +50,13 @@ public class CareReminder {
         }
     }
 
+    @Column(name = "email_failures", nullable = false)
+    private int emailFailures;
+
+    public void recordFailure() {
+        if (++emailFailures >= 3) status = "FAILED";
+    }
+
     public void markSent() {
         this.status = "SENT";
         this.sentAt = LocalDateTime.now();

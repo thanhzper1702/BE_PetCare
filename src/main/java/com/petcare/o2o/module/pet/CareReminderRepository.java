@@ -10,6 +10,8 @@ public interface CareReminderRepository extends JpaRepository<CareReminder, UUID
 
     boolean existsByUserId(UUID userId);
 
+    java.util.Optional<CareReminder> findByBookingId(UUID bookingId);
+
     boolean existsByBookingId(UUID bookingId);
 
     boolean existsByRecommendedServiceId(UUID serviceId);

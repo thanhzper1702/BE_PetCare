@@ -38,18 +38,14 @@ public class AbandonedOrderReminderJob {
     @Transactional
     public void sendAbandonedOrderReminders() {
         LocalDateTime cutoff = LocalDateTime.now().minusMinutes(5);
-        List<Order> candidates = orderRepository.findByStatusInAndAbandonedEmailSentAtIsNullAndCreatedAtBefore(
-            List.of("CANCELLED", "FAILED"),
-            cutoff
-        );
-
+        List<Order> candidates = orderRepository.abandonedCandidates(cutoff.minusDays(1), cutoff);
         for (Order order : candidates) {
-            if (!"FAILED".equals(order.getStatus()) && !"EXPIRED_5M_UNPAID".equals(order.getCancelReason())) {
-                continue;
-            }
             int itemCount = orderItemRepository.findByOrderId(order.getId()).size()
                 + bookingRepository.findByOrderId(order.getId()).size();
-            emailService.sendAbandonedOrderEmail(order, itemCount);
+            if (!emailService.sendAbandonedOrderEmail(order, itemCount)) {
+                order.recordAbandonedEmailFailure();
+                continue;
+            }
             order.setAbandonedEmailSentAt(LocalDateTime.now());
             orderRepository.save(order);
             log.info("Queued abandoned cart reminder for order {}", order.getOrderCode());

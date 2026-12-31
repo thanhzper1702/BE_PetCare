@@ -58,7 +58,7 @@ public class CareReminderJob {
     public void dispatchDueReminders() {
         List<CareReminder> dueList = careReminderRepository.findByStatusAndDueDateLessThanEqual(
             "PENDING",
-            LocalDate.now().plusDays(1)
+            LocalDate.now(java.time.ZoneId.of("Asia/Ho_Chi_Minh")).plusDays(1)
         );
 
         for (CareReminder reminder : dueList) {
@@ -77,10 +77,10 @@ public class CareReminderJob {
                 continue;
             }
 
-            if (!Boolean.TRUE.equals(user.getNotifyVaccineEmail())) {
+            if (Boolean.FALSE.equals(user.getActive()) || !Boolean.TRUE.equals(user.getNotifyVaccineEmail())) {
                 continue;
             }
-            emailService.sendCareReminderEmail(
+            boolean accepted = emailService.sendCareReminderEmail(
                 user.getEmail(),
                 user.getFullName(),
                 reminder.getReminderType(),
@@ -91,6 +91,12 @@ public class CareReminderJob {
                 branch.getId().toString(),
                 reminder.getDueDate().format(DATE_VN)
             );
+            if (!accepted) {
+                reminder.recordFailure();
+                careReminderRepository.save(reminder);
+                log.warn("Provider did not accept reminder {}", reminder.getId());
+                continue;
+            }
             reminder.markSent();
             careReminderRepository.save(reminder);
             log.info("Dispatched care reminder {} for pet {}", reminder.getId(), pet.getName());

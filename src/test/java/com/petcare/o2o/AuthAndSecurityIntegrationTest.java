@@ -3,13 +3,17 @@ package com.petcare.o2o;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.head;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.options;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.petcare.o2o.module.auth.SecurityAuditLogRepository;
+import com.petcare.o2o.module.auth.UserRepository;
+import jakarta.servlet.http.Cookie;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
@@ -32,6 +36,40 @@ class AuthAndSecurityIntegrationTest {
 
     @Autowired
     private SecurityAuditLogRepository auditLogRepository;
+
+    @Autowired
+    private UserRepository userRepository;
+
+    @Test
+    void emailLookupTreatsApostropheAsData() throws Exception {
+        String email = "o'neil-" + System.nanoTime() + "@example.test";
+        mockMvc.perform(post("/api/auth/register")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(java.util.Map.of(
+                    "fullName", "O'Neil", "email", email, "phone", "0912345678", "password", "private-test-123"))))
+            .andExpect(status().isCreated());
+
+        assertThat(userRepository.findByEmailIgnoreCase(email).orElseThrow().getEmail()).isEqualTo(email);
+        assertThat(userRepository.findByEmailIgnoreCase(email.replace("'", ""))).isEmpty();
+        assertThat(loginAndGetToken(email, "private-test-123")).isNotBlank();
+    }
+
+    @Test
+    void cookieAloneDoesNotAuthenticateWritesAndOtherOriginsAreDenied() throws Exception {
+        String token = loginAndGetToken("minhanh@petcare.vn", "password123");
+        mockMvc.perform(post("/api/orders/checkout")
+                .cookie(new Cookie("accessToken", token))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{}"))
+            .andExpect(status().isUnauthorized());
+
+        mockMvc.perform(options("/api/orders/checkout")
+                .header("Origin", "https://unlisted.example.test")
+                .header("Access-Control-Request-Method", "POST")
+                .header("Access-Control-Request-Headers", "authorization,content-type"))
+            .andExpect(status().isForbidden())
+            .andExpect(header().doesNotExist("Access-Control-Allow-Origin"));
+    }
 
     private String loginAndGetToken(String email, String password) throws Exception {
         MvcResult result = mockMvc.perform(post("/api/auth/login")

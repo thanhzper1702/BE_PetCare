@@ -11,6 +11,10 @@ public interface VoucherRepository extends JpaRepository<Voucher, UUID> {
 
     Optional<Voucher> findByCodeIgnoreCase(String code);
 
+    @org.springframework.data.jpa.repository.Lock(jakarta.persistence.LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT v FROM Voucher v WHERE upper(v.code)=upper(:code)")
+    Optional<Voucher> lockByCode(@Param("code") String code);
+
     @Modifying
     @Query("""
         UPDATE Voucher v

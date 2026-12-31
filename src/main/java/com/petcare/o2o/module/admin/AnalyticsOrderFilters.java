@@ -45,7 +45,7 @@ final class AnalyticsOrderFilters {
 
     static boolean matchesSegment(String segment, String orderType, boolean hasProducts, boolean hasBookings) {
         if (segment == null || segment.isBlank() || "ALL".equalsIgnoreCase(segment)) return true;
-        boolean mixed = "MIXED_CROSS_SELL".equals(orderType);
+        boolean mixed = !hasProducts && !hasBookings && "MIXED_CROSS_SELL".equals(orderType);
         boolean product = hasProducts || mixed || "PRODUCT_ONLY".equals(orderType);
         boolean booking = hasBookings || mixed || "BOOKING_ONLY".equals(orderType);
         return switch (segment.trim().toUpperCase(Locale.ROOT)) {

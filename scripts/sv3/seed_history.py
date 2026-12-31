@@ -69,6 +69,8 @@ def insert_rows(cursor, table, rows):
 
 def seed(cursor, end):
     cursor.execute("SELECT pg_advisory_xact_lock(%s)", (430984003,))
+    if fetch(cursor, "SELECT 1 FROM orders WHERE session_id LIKE 'pcdemo2-%' LIMIT 1"):
+        raise ValueError("PetCare demo v2 already installed. Do not mix it with SV3 v1.")
     order_ids = [row_id("orders", index) for index in range(340)]
     existing = fetch(cursor, "SELECT id, created_at FROM orders WHERE id = ANY(%s::uuid[])", (order_ids,))
     if existing:

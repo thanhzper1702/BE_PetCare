@@ -5,6 +5,10 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.petcare.o2o.module.auth.SecurityAuditService;
 import com.petcare.o2o.module.tracking.TrackingDtos.TrackingBatchResponse;
 import com.petcare.o2o.module.tracking.TrackingDtos.TrackingEventInput;
+import com.petcare.o2o.module.order.Order;
+import com.petcare.o2o.module.order.OrderPaidEvent;
+import org.springframework.transaction.event.TransactionalEventListener;
+import org.springframework.transaction.annotation.Propagation;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
@@ -37,6 +41,36 @@ public class TrackingService {
         this.objectMapper = objectMapper;
     }
 
+    // Payment stays committed even if the analytics sink is unavailable.
+    @TransactionalEventListener
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    public void recordPurchase(OrderPaidEvent paid) {
+        Order order = paid.order();
+        String id = order.getId().toString();
+        if (trackingEventRepository.existsByEventNameAndOrderId("purchase", id)
+                || trackingEventRepository.existsByEventNameAndOrderId("purchase", order.getOrderCode())) return;
+        TrackingEvent event = new TrackingEvent();
+        String session = order.getSessionId();
+        event.setEventId("paid-" + id);
+        event.setEventName("purchase");
+        event.setOrderId(id);
+        event.setEntityId(id);
+        event.setEntityType("ORDER");
+        event.setUserId(order.getUserId());
+        event.setValue(order.getTotalAmount());
+        event.setOccurredAt(LocalDateTime.now(VN_ZONE));
+        event.setSessionId(session == null || session.isBlank() ? "order-" + id : session);
+        event.setPagePath("VNPAY".equals(order.getPaymentMethod()) ? "/payment/vnpay-return" : "/tai-khoan/don-hang");
+        event.setDeviceType("unknown");
+        event.setIpAddress("server");
+        event.setUserAgent("PetCare payment");
+        event.setUtmSource(order.getUtmSource());
+        event.setUtmMedium(order.getUtmMedium());
+        event.setUtmCampaign(order.getUtmCampaign());
+        event.setRefCode(order.getRefCode());
+        trackingEventRepository.save(event);
+    }
+
     @Transactional
     public TrackingBatchResponse ingestBatch(
         List<TrackingEventInput> events,
@@ -56,7 +90,6 @@ public class TrackingService {
         );
         int inBatchClicks = 0;
         Set<String> seenEventIdsInBatch = new HashSet<>();
-        Set<String> seenPurchaseOrderIdsInBatch = new HashSet<>();
 
         for (TrackingEventInput input : events) {
             String eventId = normalizeOrUuid(input.eventId());
@@ -67,13 +100,10 @@ public class TrackingService {
 
             String normalizedEventName = truncate(input.eventName().trim().toLowerCase(Locale.ROOT), 60);
 
-            if ("purchase".equals(normalizedEventName) && input.orderId() != null && !input.orderId().isBlank()) {
-                String ordId = input.orderId().trim();
-                if (!seenPurchaseOrderIdsInBatch.add(ordId)
-                    || trackingEventRepository.existsByEventNameAndOrderId("purchase", ordId)) {
-                    deduplicated++;
-                    continue;
-                }
+            // Old browser clients can still send purchase. Only server-side settlement counts.
+            if ("purchase".equals(normalizedEventName) || eventId.startsWith("paid-")) {
+                deduplicated++;
+                continue;
             }
 
             boolean suspicious = false;

@@ -19,6 +19,7 @@ import com.petcare.o2o.module.payment.PaymentTransaction;
 import com.petcare.o2o.module.payment.PaymentTransactionRepository;
 import com.petcare.o2o.module.pet.CareReminder;
 import com.petcare.o2o.module.pet.CareReminderRepository;
+import com.petcare.o2o.module.catalog.FlashSaleService;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.UUID;
@@ -30,6 +31,7 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 public class OrderLifecycleService {
 
+    private final OrderHistory history;
     private final OrderRepository orderRepository;
     private final OrderItemRepository orderItemRepository;
     private final BookingRepository bookingRepository;
@@ -44,7 +46,11 @@ public class OrderLifecycleService {
     private final NotificationService notificationService;
     private final OrderMapperService orderMapperService;
 
+    private final FlashSaleService sales;
+
     public OrderLifecycleService(
+        FlashSaleService sales,
+        OrderHistory history,
         OrderRepository orderRepository,
         OrderItemRepository orderItemRepository,
         BookingRepository bookingRepository,
@@ -59,6 +65,8 @@ public class OrderLifecycleService {
         NotificationService notificationService,
         OrderMapperService orderMapperService
     ) {
+        this.sales = sales;
+        this.history = history;
         this.orderRepository = orderRepository;
         this.orderItemRepository = orderItemRepository;
         this.bookingRepository = bookingRepository;
@@ -83,7 +91,10 @@ public class OrderLifecycleService {
         String rawQuery
     ) {
         Order order = orderRepository.findById(orderId).orElse(null);
-        if (order == null) return false;
+        if (order == null || !"VNPAY".equals(order.getPaymentMethod())) return false;
+        PaymentTransaction txn = paymentTransactionRepository.findByTxnRef(txnRef).orElse(null);
+        if (txn == null || !orderId.equals(txn.getOrderId()) || !"PENDING".equals(txn.getStatus())
+                || order.getTotalAmount().compareTo(txn.getAmount()) != 0) return false;
 
         String invoiceSig = HmacUtil.hmacSha256Hex(
             appProperties.security().invoiceHmacSecret(),
@@ -95,16 +106,13 @@ public class OrderLifecycleService {
             return false;
         }
 
-        PaymentTransaction txn = paymentTransactionRepository.findByTxnRef(txnRef).orElse(null);
-        if (txn != null) {
-            txn.setStatus("SUCCESS");
-            txn.setVnpTransactionNo(vnpTxnNo);
-            txn.setVnpResponseCode(vnpResponseCode);
-            txn.setChecksumVerified(true);
-            txn.setRawCallbackQuery(truncate(rawQuery, 2000));
-            txn.setPaidAt(LocalDateTime.now());
-            paymentTransactionRepository.save(txn);
-        }
+        txn.setStatus("SUCCESS");
+        txn.setVnpTransactionNo(vnpTxnNo);
+        txn.setVnpResponseCode(vnpResponseCode);
+        txn.setChecksumVerified(true);
+        txn.setRawCallbackQuery(truncate(rawQuery, 2000));
+        txn.setPaidAt(LocalDateTime.now());
+        paymentTransactionRepository.save(txn);
 
         List<Booking> bookings = bookingRepository.findByOrderId(orderId);
         for (Booking bk : bookings) {
@@ -131,7 +139,7 @@ public class OrderLifecycleService {
             "success",
             "Thanh toán thành công đơn #" + order.getOrderCode(),
             bookings.isEmpty()
-                ? "Đơn hàng của bạn đã được thanh toán qua VNPay và đang chuẩn bị giao."
+                ? "PetCare đã nhận thanh toán qua VNPay. Đơn đang chờ xác nhận."
                 : "Lịch hẹn Spa/Thú y và vé QR check-in cho đơn #" + order.getOrderCode() + " đã sẵn sàng.",
             bookings.isEmpty() ? "/tai-khoan/don-hang" : "/tai-khoan/lich-hen",
             order.getOrderCode(),
@@ -139,18 +147,25 @@ public class OrderLifecycleService {
             "order_paid_" + order.getId()
         );
 
+        history.add(orderId, null, "VNPay xác nhận thanh toán");
+        eventPublisher.publishEvent(new OrderPaidEvent(order));
         eventPublisher.publishEvent(new OrderConfirmedEvent(orderId));
         return true;
     }
 
     @Transactional
     public OrderRecordDto cancelOrderByCustomer(UUID orderId, UserPrincipal principal) {
-        Order order = orderRepository.findById(orderId)
+        Order order = orderRepository.lockById(orderId)
             .orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy đơn hàng."));
         if (!order.getUserId().equals(principal.getId())) {
             throw new ForbiddenException("Bạn không có quyền hủy đơn hàng này.");
         }
-        if (!"PENDING_PAYMENT".equals(order.getStatus()) && !"PROCESSING".equals(order.getStatus())) {
+        if (!order.canCancelBeforeDispatch()) throw new ConflictException("Đơn đã chuyển cho bên giao hàng.");
+        if (order.recognizesRevenue()) {
+            throw new ConflictException("Đơn đã thu tiền. Vui lòng liên hệ cửa hàng để xử lý hoàn tiền.");
+        }
+        if (!"PENDING_PAYMENT".equals(order.getStatus())
+                && !("PROCESSING".equals(order.getStatus()) && !"VNPAY".equals(order.getPaymentMethod()))) {
             throw new ConflictException("Đơn hàng ở trạng thái " + order.getStatus() + " không thể tự hủy.");
         }
 
@@ -158,6 +173,7 @@ public class OrderLifecycleService {
         boolean lockedBooking = bookings.stream()
             .anyMatch(bk -> "CHECKED_IN".equals(bk.getStatus())
                 || "IN_SERVICE".equals(bk.getStatus())
+                || "READY_FOR_PICKUP".equals(bk.getStatus())
                 || "COMPLETED".equals(bk.getStatus()));
         if (lockedBooking) {
             throw new ConflictException("Lịch hẹn đã check-in hoặc đang thực hiện, không thể hủy.");
@@ -173,6 +189,7 @@ public class OrderLifecycleService {
             throw new ConflictException("Đơn hàng vừa được cập nhật trạng thái khác, không thể hủy.");
         }
 
+        history.add(orderId, principal, "Khách hủy đơn");
         Order refreshed = orderRepository.findById(orderId).orElse(order);
         releaseOrderResources(orderId, "CANCELLED", null, null);
 
@@ -198,6 +215,7 @@ public class OrderLifecycleService {
             return false;
         }
         Order order = orderRepository.findById(orderId).orElse(null);
+        history.add(orderId, null, "Hết thời gian chờ thanh toán");
         releaseOrderResources(orderId, "EXPIRED", null, null);
         if (order != null) {
             notificationService.createNotification(
@@ -221,6 +239,7 @@ public class OrderLifecycleService {
         if (updated == 0) {
             return false;
         }
+        history.add(orderId, null, "Thanh toán thất bại");
         releaseOrderResources(orderId, "FAILED", vnpResponseCode, rawQuery);
         return true;
     }
@@ -237,9 +256,9 @@ public class OrderLifecycleService {
         List<Booking> bookings = bookingRepository.findByOrderId(orderId);
         for (Booking bk : bookings) {
             if (!"CANCELLED".equals(bk.getStatus())) {
+                if (!"NO_SHOW".equals(bk.getStatus())) slotRepository.releaseSlotAtomically(bk.getSlotId());
                 bk.setStatus("CANCELLED");
                 bookingRepository.save(bk);
-                slotRepository.releaseSlotAtomically(bk.getSlotId());
             }
             careReminderRepository.deleteByBookingId(bk.getId());
         }
@@ -247,6 +266,7 @@ public class OrderLifecycleService {
         List<OrderItem> items = orderItemRepository.findByOrderId(orderId);
         for (OrderItem item : items) {
             productRepository.restoreStockAtomically(item.getProductId(), item.getQuantity());
+            sales.release(item.getFlashSaleId(), item.getQuantity());
         }
 
         if (order.getVoucherId() != null) {
@@ -254,6 +274,10 @@ public class OrderLifecycleService {
         }
 
         paymentTransactionRepository.findTopByOrderIdOrderByCreatedAtDesc(orderId).ifPresent(txn -> {
+            if ("SUCCESS".equals(txn.getStatus())) {
+                if ("PENDING".equals(order.getRefundStatus())) return;
+                throw new ConflictException("Đơn đã thu tiền cần được đối soát trước khi hủy.");
+            }
             txn.setStatus(txnStatus);
             if (vnpCode != null) {
                 txn.setVnpResponseCode(vnpCode);

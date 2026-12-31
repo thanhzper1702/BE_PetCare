@@ -48,15 +48,18 @@ public class AdminController {
 
     private final AdminAnalyticsService adminAnalyticsService;
     private final AdminManagementService adminManagementService;
+    private final OrderOperations operations;
     private final AdminUserService adminUserService;
 
     public AdminController(
         AdminAnalyticsService adminAnalyticsService,
         AdminManagementService adminManagementService,
+        OrderOperations operations,
         AdminUserService adminUserService
     ) {
         this.adminAnalyticsService = adminAnalyticsService;
         this.adminManagementService = adminManagementService;
+        this.operations = operations;
         this.adminUserService = adminUserService;
     }
 
@@ -114,17 +117,20 @@ public class AdminController {
     @PatchMapping("/orders/{orderId}/status")
     public AdminOrderRecordDto updateOrderStatus(
         @PathVariable UUID orderId,
+        @AuthenticationPrincipal UserPrincipal actor,
         @RequestBody UpdateOrderStatusRequest request
     ) {
-        return adminManagementService.updateOrderStatus(orderId, request.status());
+        return operations.change(orderId, new OrderOperations.Command(request.status(), null, null,
+            "CANCELLED".equals(request.status()) ? "ADMIN_CANCELLED" : null), actor);
     }
 
     @PatchMapping("/bookings/{bookingId}/status")
     public AdminOrderRecordDto updateBookingStatus(
         @PathVariable UUID bookingId,
+        @AuthenticationPrincipal UserPrincipal actor,
         @RequestBody UpdateBookingStatusRequest request
     ) {
-        return adminManagementService.updateBookingStatus(bookingId, request.status());
+        return operations.change(null, new OrderOperations.Command(request.status(), bookingId, null, null), actor);
     }
 
     @PostMapping("/products")

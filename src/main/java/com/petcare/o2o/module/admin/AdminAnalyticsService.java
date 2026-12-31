@@ -70,9 +70,6 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 public class AdminAnalyticsService {
 
-    private static final List<String> HEATMAP_SLOTS = List.of(
-        "08:30", "09:30", "10:30", "13:30", "14:30", "15:30", "16:30", "18:00", "19:00"
-    );
     private static final DateTimeFormatter DATE_FMT = DateTimeFormatter.ISO_LOCAL_DATE;
     private static final DateTimeFormatter MONTH_KEY_FMT = DateTimeFormatter.ofPattern("yyyy-MM");
     private static final DateTimeFormatter HH_MM = DateTimeFormatter.ofPattern("HH:mm");
@@ -186,7 +183,7 @@ public class AdminAnalyticsService {
             LocalDateTime legacyStart = YearMonth.from(window.endDate()).minusMonths(5).atDay(1).atStartOfDay();
             if (legacyStart.isBefore(historyStart)) historyStart = legacyStart;
         }
-        List<Order> allOrders = orderRepository.findForAnalytics(historyStart, windowEnd);
+        List<Order> allOrders = orderRepository.findForAnalytics(historyStart, windowEnd, window.startDate(), window.endDate());
         List<UUID> orderIds = allOrders.stream().map(Order::getId).toList();
         List<OrderItem> allItems = orderIds.isEmpty() ? List.of() : orderItemRepository.findByOrderIdIn(orderIds);
         List<Booking> allBookings = orderIds.isEmpty() ? List.of() : bookingRepository.findByOrderIdIn(orderIds);
@@ -250,7 +247,7 @@ public class AdminAnalyticsService {
         int crossSellCount = (int) validOrders.stream()
             .filter(o -> isCrossSellOrder(o, itemsByOrder, bookingsByOrder))
             .count();
-        double crossSellRatePct = validOrders.isEmpty()
+        double mixedOrderSharePct = validOrders.isEmpty()
             ? 0.0
             : roundOneDecimal((crossSellCount * 100.0) / validOrders.size());
 
@@ -322,14 +319,32 @@ public class AdminAnalyticsService {
             )
             : 0.0;
 
-        // CLV segments
-        List<ClvSegmentItemDto> clvSegments = buildClvSegments(
-            validOrders, totalRevenue, amounts
-        );
-        long uniqueCustomers = validOrders.stream().map(Order::getUserId).distinct().count();
-        BigDecimal avgClv = uniqueCustomers > 0
-            ? totalRevenue.divide(BigDecimal.valueOf(uniqueCustomers), 0, RoundingMode.HALF_UP)
-            : BigDecimal.ZERO;
+        // The cohort follows the filters. Lifetime spend includes all earlier purchases across channels.
+        Set<UUID> customers = validOrders.stream().map(Order::getUserId).collect(Collectors.toSet());
+        List<OrderRepository.CustomerValue> lifetime = customers.isEmpty() ? List.of()
+            : orderRepository.lifetimeValues(customers, window.endDate().plusDays(1).atStartOfDay());
+        BigDecimal lifetimeRevenue = lifetime.stream().map(OrderRepository.CustomerValue::getSpend)
+            .reduce(BigDecimal.ZERO, BigDecimal::add);
+        List<ClvSegmentItemDto> clvSegments = buildClvSegments(lifetime, lifetimeRevenue);
+        BigDecimal avgClv = average(lifetimeRevenue, lifetime.size());
+        BigDecimal avgPeriodSpend = average(totalRevenue, customers.size());
+
+        Set<UUID> bookingCustomers = new HashSet<>();
+        Set<UUID> accessoryCustomers = new HashSet<>();
+        Set<UUID> mixedCustomers = new HashSet<>();
+        for (Order o : validOrdersBeforeSegment) {
+            if (bookingsByOrder.getOrDefault(o.getId(), List.of()).stream()
+                .noneMatch(b -> !"CANCELLED".equals(b.getStatus()))) continue;
+            bookingCustomers.add(o.getUserId());
+            List<OrderItem> items = itemsByOrder.getOrDefault(o.getId(), List.of());
+            if (!items.isEmpty()) mixedCustomers.add(o.getUserId());
+            if (items.stream().map(i -> productMap.get(i.getProductId())).filter(Objects::nonNull)
+                    .anyMatch(p -> "ACCESSORY".equals(p.getCategory()))) {
+                accessoryCustomers.add(o.getUserId());
+            }
+        }
+        double crossSellRatePct = bookingCustomers.isEmpty() ? 0
+            : roundOneDecimal(100.0 * accessoryCustomers.size() / bookingCustomers.size());
 
         // Category Mix computed BEFORE category filter so slices stay visible for cross-filtering
         List<Order> validOrdersBeforeCat = ordersInWindowAll.stream()
@@ -351,15 +366,23 @@ public class AdminAnalyticsService {
         List<HeatmapBranchDto> heatmapBranches = branches.stream()
             .map(b -> new HeatmapBranchDto(b.getId().toString(), shortenBranch(b)))
             .toList();
+        List<BranchTimeSlot> slots = slotRepository.findBySlotDateBetween(window.startDate(), window.endDate());
+        List<String> hours = slots.stream().map(slot -> slot.getStartTime().format(HH_MM)).distinct().sorted().toList();
+        Map<UUID, Order> serviceOrders = allOrders.stream()
+            .filter(o -> !Set.of("FAILED", "CANCELLED").contains(o.getStatus()))
+            .filter(o -> !hasUtmFilter || utmSourceFilter.equalsIgnoreCase(normalizeUtm(o.getUtmSource())))
+            .filter(o -> matchesCategory(o, normCat, itemsByOrder, bookingsByOrder, productMap, serviceMap))
+            .filter(o -> matchesSegment(o, normSeg, itemsByOrder, bookingsByOrder))
+            .collect(Collectors.toMap(Order::getId, o -> o));
         List<TimeSlotHeatmapCellDto> heatmapCells = buildHeatmapCells(
-            branches, allBookings, orderByStatusMap(ordersBeforeBranch), window.startDate(), window.endDate(), normCat, serviceMap, amounts
+            branches, allBookings, serviceOrders, slots, hours, normCat, serviceMap, amounts
         );
         List<TimeSlotHeatmapCellDto> relevantHeatmapCells = selectedBranchId == null
             ? heatmapCells
             : heatmapCells.stream().filter(c -> selectedBranchId.equals(c.branchId())).toList();
-        int avgUtilizationPct = relevantHeatmapCells.isEmpty() ? 0 : (int) Math.round(
-            relevantHeatmapCells.stream().mapToInt(TimeSlotHeatmapCellDto::utilizationPct).average().orElse(0)
-        );
+        int bookedSlots = relevantHeatmapCells.stream().mapToInt(TimeSlotHeatmapCellDto::bookings).sum();
+        int slotCapacity = relevantHeatmapCells.stream().mapToInt(TimeSlotHeatmapCellDto::capacity).sum();
+        double avgUtilizationPct = utilization(bookedSlots, slotCapacity);
 
         List<BranchDistributionItemDto> branchDistribution = buildBranchDistribution(
             branches, ordersBeforeBranch, heatmapCells, bookingsByOrder, reportingBranches, amounts
@@ -367,7 +390,7 @@ public class AdminAnalyticsService {
 
         // Current real-time operational queues & inventory alerts (filtered by branch/category when active)
         int processingOrders = (int) allOrders.stream()
-            .filter(o -> "PROCESSING".equals(o.getStatus()))
+            .filter(o -> Set.of("PROCESSING", "PAID").contains(o.getStatus()))
             .filter(o -> selectedBranchId == null || selectedBranchId.equals(reportingBranches.get(o.getId())))
             .filter(o -> matchesCategory(o, normCat, itemsByOrder, bookingsByOrder, productMap, serviceMap))
             .count();
@@ -437,6 +460,9 @@ public class AdminAnalyticsService {
             crossSellRatePct,
             crossSellAovLiftPct,
             avgUtilizationPct,
+            bookedSlots, slotCapacity,
+            bookingCustomers.size(), accessoryCustomers.size(), mixedCustomers.size(),
+            mixedOrderSharePct, avgPeriodSpend,
             avgClv
         );
         ActionItemsDto actionItems = new ActionItemsDto(
@@ -455,7 +481,7 @@ public class AdminAnalyticsService {
             window.granularity().name(),
             utmAttribution,
             heatmapBranches,
-            HEATMAP_SLOTS,
+            hours,
             heatmapCells,
             crossSell,
             clvSegments,
@@ -495,7 +521,7 @@ public class AdminAnalyticsService {
                     b.fullLabel(),
                     b.start().format(DateTimeFormatter.ISO_LOCAL_DATE_TIME),
                     b.endInclusive().format(DateTimeFormatter.ISO_LOCAL_DATE_TIME),
-                    null, null, null, null, null, null, null, null, null
+                    null, null, null, null, null, null, null, null, null, null
                 ));
                 continue;
             }
@@ -505,6 +531,7 @@ public class AdminAnalyticsService {
             BigDecimal srvRev = BigDecimal.ZERO;
             BigDecimal vnpayRev = BigDecimal.ZERO;
             BigDecimal storeRev = BigDecimal.ZERO;
+            BigDecimal codRev = BigDecimal.ZERO;
             int crossCount = 0;
 
             for (Order o : bucketOrders) {
@@ -512,7 +539,9 @@ public class AdminAnalyticsService {
                 rev = rev.add(split.total());
                 prodRev = prodRev.add(split.productRevenue());
                 srvRev = srvRev.add(split.serviceRevenue());
-                if ("PAY_AT_STORE".equals(o.getPaymentMethod())) {
+                if ("COD".equals(o.effectivePaymentMethod())) {
+                    codRev = codRev.add(split.total());
+                } else if ("PAY_AT_STORE".equals(o.effectivePaymentMethod())) {
                     storeRev = storeRev.add(split.total());
                 } else {
                     vnpayRev = vnpayRev.add(split.total());
@@ -550,6 +579,7 @@ public class AdminAnalyticsService {
                 srvRev,
                 vnpayRev,
                 storeRev,
+                codRev,
                 aov,
                 crossCount,
                 bucketGrowth
@@ -660,7 +690,8 @@ public class AdminAnalyticsService {
     ) {
         return AnalyticsOrderFilters.matchesSegment(normSeg, ord.getOrderType(),
             !itemsByOrder.getOrDefault(ord.getId(), List.of()).isEmpty(),
-            !bookingsByOrder.getOrDefault(ord.getId(), List.of()).isEmpty());
+            bookingsByOrder.getOrDefault(ord.getId(), List.of()).stream()
+                .anyMatch(b -> AnalyticsOrderFilters.includesBooking(ord.getStatus(), b.getStatus())));
     }
 
     private boolean isCrossSellOrder(
@@ -742,8 +773,12 @@ public class AdminAnalyticsService {
         }
     }
 
-    private Map<UUID, Order> orderByStatusMap(List<Order> orders) {
-        return orders.stream().collect(Collectors.toMap(Order::getId, o -> o));
+    private static double utilization(int booked, int capacity) {
+        return capacity > 0 ? Math.round(10000.0 * booked / capacity) / 100.0 : 0;
+    }
+
+    private static BigDecimal average(BigDecimal total, int count) {
+        return count == 0 ? BigDecimal.ZERO : total.divide(BigDecimal.valueOf(count), 0, RoundingMode.HALF_UP);
     }
 
     private String shortenBranch(Branch b) {
@@ -801,37 +836,41 @@ public class AdminAnalyticsService {
         List<Branch> branches,
         List<Booking> allBookings,
         Map<UUID, Order> scopedOrders,
-        LocalDate startDate,
-        LocalDate endDate,
+        List<BranchTimeSlot> allSlots,
+        List<String> hours,
         String normCat,
         Map<UUID, PetService> serviceMap,
         AnalyticsRevenue amounts
     ) {
-        List<BranchTimeSlot> allSlots = slotRepository.findBySlotDateBetween(startDate, endDate);
+        Map<UUID, BranchTimeSlot> bySlot = allSlots.stream()
+            .collect(Collectors.toMap(BranchTimeSlot::getId, slot -> slot));
         Map<String, List<BranchTimeSlot>> slotsByBranchTime = allSlots.stream()
             .collect(Collectors.groupingBy(s -> s.getBranchId() + "_" + s.getStartTime().format(HH_MM)));
 
         Map<String, List<Booking>> bookingsByBranchTime = allBookings.stream()
-            .filter(b -> !"CANCELLED".equals(b.getStatus()))
-            .filter(b -> scopedOrders.containsKey(b.getOrderId()))
+            .filter(b -> !Set.of("CANCELLED", "NO_SHOW").contains(b.getStatus()))
+            .filter(b -> scopedOrders.containsKey(b.getOrderId()) && bySlot.containsKey(b.getSlotId()))
             .filter(b -> {
                 if ("ALL".equals(normCat) || !SERVICE_CATEGORIES.contains(normCat)) return true;
                 PetService s = serviceMap.get(b.getServiceId());
                 return s != null && normCat.equalsIgnoreCase(s.getCategory());
             })
-            .collect(Collectors.groupingBy(b -> b.getBranchId() + "_" + b.getStartTime().format(HH_MM)));
+            .collect(Collectors.groupingBy(b -> {
+                BranchTimeSlot slot = bySlot.get(b.getSlotId());
+                return slot.getBranchId() + "_" + slot.getStartTime().format(HH_MM);
+            }));
 
         List<TimeSlotHeatmapCellDto> cells = new ArrayList<>();
         for (Branch b : branches) {
             String shortName = shortenBranch(b);
-            for (String slotTime : HEATMAP_SLOTS) {
+            for (String slotTime : hours) {
                 String key = b.getId() + "_" + slotTime;
                 List<BranchTimeSlot> slots = slotsByBranchTime.getOrDefault(key, List.of());
                 List<Booking> bks = bookingsByBranchTime.getOrDefault(key, List.of());
                 int capacity = slots.stream().mapToInt(BranchTimeSlot::getMaxCapacity).sum();
-                int booked = bks.size();
-                int effectiveCap = capacity > 0 ? capacity : Math.max(4, booked);
-                int pct = capacity > 0 ? Math.min(100, Math.round((booked * 100f) / capacity)) : (booked > 0 ? Math.min(100, Math.round((booked * 100f) / effectiveCap)) : 0);
+                int held = (int) bks.stream().filter(bk -> "PENDING_PAYMENT".equals(bk.getStatus())).count();
+                int booked = bks.size() - held;
+                double pct = utilization(booked, capacity);
                 BigDecimal rev = bks.stream()
                     .filter(bk -> scopedOrders.get(bk.getOrderId()).recognizesRevenue())
                     .map(amounts::service)
@@ -841,6 +880,7 @@ public class AdminAnalyticsService {
                     shortName,
                     slotTime,
                     pct,
+                    held,
                     booked,
                     capacity,
                     rev
@@ -913,8 +953,8 @@ public class AdminAnalyticsService {
         for (TimeSlotHeatmapCellDto cell : heatmapCells) {
             UUID bId = UUID.fromString(cell.branchId());
             int[] arr = utilByBranch.computeIfAbsent(bId, k -> new int[]{0, 0});
-            arr[0] += cell.utilizationPct();
-            arr[1] += 1;
+            arr[0] += cell.bookings();
+            arr[1] += cell.capacity();
         }
 
         record BranchStats(int orders, int bookings, BigDecimal rev, BigDecimal prodRev, BigDecimal srvRev) {}
@@ -944,7 +984,7 @@ public class AdminAnalyticsService {
             .map(br -> {
                 BranchStats s = statsMap.getOrDefault(br.getId().toString(), empty);
                 int[] util = utilByBranch.getOrDefault(br.getId(), new int[]{0, 0});
-                int avgUtil = util[1] > 0 ? Math.round((float) util[0] / util[1]) : 0;
+                int avgUtil = util[1] > 0 ? Math.round(100f * util[0] / util[1]) : 0;
                 double share = totalRev.compareTo(BigDecimal.ZERO) > 0
                     ? roundOneDecimal(s.rev().multiply(BigDecimal.valueOf(100)).divide(totalRev, 4, RoundingMode.HALF_UP).doubleValue())
                     : 0.0;
@@ -992,13 +1032,13 @@ public class AdminAnalyticsService {
         List<Order> prodOnly = new ArrayList<>();
         for (Order o : validOrders) {
             if (isCrossSellOrder(o, itemsByOrder, bookingsByOrder)) cross.add(o);
-            else if (!bookingsByOrder.getOrDefault(o.getId(), List.of()).isEmpty()) bookOnly.add(o);
+            else if (matchesSegment(o, "BOOKING_ONLY", itemsByOrder, bookingsByOrder)) bookOnly.add(o);
             else prodOnly.add(o);
         }
         return List.of(
-            buildCrossSegment("CROSS_SELL", "Cross-sell (Spa + Phụ kiện)", cross, total, amounts),
+            buildCrossSegment("CROSS_SELL", "Dịch vụ + sản phẩm", cross, total, amounts),
             buildCrossSegment("BOOKING_ONLY", "Chỉ đặt lịch dịch vụ", bookOnly, total, amounts),
-            buildCrossSegment("PRODUCT_ONLY", "Chỉ mua phụ kiện/thức ăn", prodOnly, total, amounts)
+            buildCrossSegment("PRODUCT_ONLY", "Chỉ mua sản phẩm", prodOnly, total, amounts)
         );
     }
 
@@ -1018,41 +1058,22 @@ public class AdminAnalyticsService {
         return new CrossSellBreakdownItemDto(seg, label, count, sum, share, aov);
     }
 
-    private List<ClvSegmentItemDto> buildClvSegments(
-        List<Order> validOrders,
-        BigDecimal totalRevenue,
-        AnalyticsRevenue amounts
-    ) {
-        Map<UUID, List<Order>> byUser = validOrders.stream().collect(Collectors.groupingBy(Order::getUserId));
-        Map<String, List<List<Order>>> tiers = new LinkedHashMap<>();
-        tiers.put("Mới (1 đơn)", new ArrayList<>());
-        tiers.put("Quay lại (2–3 đơn)", new ArrayList<>());
-        tiers.put("Thân thiết (4–6 đơn)", new ArrayList<>());
-        tiers.put("VIP (7+ đơn)", new ArrayList<>());
-
-        for (List<Order> userOrders : byUser.values()) {
-            int sz = userOrders.size();
-            if (sz <= 1) tiers.get("Mới (1 đơn)").add(userOrders);
-            else if (sz <= 3) tiers.get("Quay lại (2–3 đơn)").add(userOrders);
-            else if (sz <= 6) tiers.get("Thân thiết (4–6 đơn)").add(userOrders);
-            else tiers.get("VIP (7+ đơn)").add(userOrders);
+    private List<ClvSegmentItemDto> buildClvSegments(List<OrderRepository.CustomerValue> history, BigDecimal total) {
+        String[] names = {"Mới (1 đơn)", "Quay lại (2–3 đơn)", "Thân thiết (4–6 đơn)", "VIP (7+ đơn)"};
+        int[] counts = new int[names.length];
+        BigDecimal[] amounts = {BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO};
+        for (OrderRepository.CustomerValue customer : history) {
+            long orders = customer.getPurchases();
+            int tier = orders <= 1 ? 0 : orders <= 3 ? 1 : orders <= 6 ? 2 : 3;
+            counts[tier]++;
+            amounts[tier] = amounts[tier].add(customer.getSpend());
         }
-
-        return tiers.entrySet().stream()
-            .map(e -> {
-                List<List<Order>> custs = e.getValue();
-                int count = custs.size();
-                BigDecimal segRev = custs.stream()
-                    .flatMap(List::stream)
-                    .map(amounts::total)
-                    .reduce(BigDecimal.ZERO, BigDecimal::add);
-                BigDecimal avg = count > 0 ? segRev.divide(BigDecimal.valueOf(count), 0, RoundingMode.HALF_UP) : BigDecimal.ZERO;
-                double share = totalRevenue.compareTo(BigDecimal.ZERO) > 0
-                    ? roundOneDecimal(segRev.multiply(BigDecimal.valueOf(100)).divide(totalRevenue, 4, RoundingMode.HALF_UP).doubleValue())
-                    : 0.0;
-                return new ClvSegmentItemDto(e.getKey(), count, avg, segRev, share);
-            })
-            .toList();
+        List<ClvSegmentItemDto> result = new ArrayList<>();
+        for (int i = 0; i < names.length; i++) {
+            double share = total.signum() > 0 ? roundOneDecimal(amounts[i].doubleValue() * 100 / total.doubleValue()) : 0;
+            result.add(new ClvSegmentItemDto(names[i], counts[i], average(amounts[i], counts[i]), amounts[i], share));
+        }
+        return result;
     }
 
     private List<TopPerformerItemDto> buildProductPerformers(

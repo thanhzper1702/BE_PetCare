@@ -21,6 +21,12 @@ public class OrderItem {
     @Column(name = "product_id", nullable = false)
     private UUID productId;
 
+    @Column(name = "flash_sale_id")
+    private UUID flashSaleId;
+
+    public UUID getFlashSaleId() { return flashSaleId; }
+    public void setFlashSaleId(UUID id) { flashSaleId = id; }
+
     @Column(name = "combo_id")
     private UUID comboId;
 

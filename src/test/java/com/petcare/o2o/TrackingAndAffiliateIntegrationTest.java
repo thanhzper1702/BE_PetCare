@@ -67,7 +67,7 @@ class TrackingAndAffiliateIntegrationTest {
         String eventIdPurchase = "evt-pur-" + UUID.randomUUID();
         String orderCodeRef = "PC990011";
 
-        // Normal batch with FE "timestamp" alias + duplicate eventId + duplicate purchase orderId
+        // Normal batch with FE "timestamp" alias + duplicate eventId + two client-only purchases ignored
         String normalBatch = """
             {
               "events": [
@@ -114,8 +114,8 @@ class TrackingAndAffiliateIntegrationTest {
                 .contentType(MediaType.APPLICATION_JSON)
                 .content(normalBatch))
             .andExpect(status().isAccepted())
-            .andExpect(jsonPath("$.acceptedCount").value(2))
-            .andExpect(jsonPath("$.deduplicatedCount").value(2));
+            .andExpect(jsonPath("$.acceptedCount").value(1))
+            .andExpect(jsonPath("$.deduplicatedCount").value(3));
 
         // Burst affiliate clicks (>= 3 clicks in 60s from same IP) trigger anti-fraud flag & audit log
         String burstIp = "203.0.113.88";

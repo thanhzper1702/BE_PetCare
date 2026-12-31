@@ -16,6 +16,12 @@ public interface BookingRepository extends JpaRepository<Booking, UUID> {
 
     List<Booking> findByOrderIdIn(List<UUID> orderIds);
 
+    @Query("select b.orderId from Booking b where b.qrToken = ?1")
+    Optional<UUID> orderIdForToken(String token);
+
+    @Query("select b.orderId from Booking b where b.id = ?1")
+    Optional<UUID> orderIdForBooking(UUID bookingId);
+
     Optional<Booking> findByQrToken(String qrToken);
 
     boolean existsByPetId(UUID petId);

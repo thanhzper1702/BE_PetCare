@@ -15,6 +15,7 @@ import com.petcare.o2o.module.catalog.PetService;
 import com.petcare.o2o.module.catalog.PetServiceRepository;
 import com.petcare.o2o.module.notification.NotificationService;
 import com.petcare.o2o.module.order.Order;
+import com.petcare.o2o.module.order.OrderHistory;
 import com.petcare.o2o.module.order.OrderRepository;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.security.SecurityRequirement;
@@ -45,6 +46,7 @@ public class BookingCheckinController {
     private static final DateTimeFormatter DATE_VN = DateTimeFormatter.ofPattern("dd/MM/yyyy");
 
     private final BookingRepository bookingRepository;
+    private final OrderHistory history;
     private final OrderRepository orderRepository;
     private final BranchRepository branchRepository;
     private final PetServiceRepository petServiceRepository;
@@ -55,6 +57,7 @@ public class BookingCheckinController {
 
     public BookingCheckinController(
         BookingRepository bookingRepository,
+        OrderHistory history,
         OrderRepository orderRepository,
         BranchRepository branchRepository,
         PetServiceRepository petServiceRepository,
@@ -64,6 +67,7 @@ public class BookingCheckinController {
         NotificationService notificationService
     ) {
         this.bookingRepository = bookingRepository;
+        this.history = history;
         this.orderRepository = orderRepository;
         this.branchRepository = branchRepository;
         this.petServiceRepository = petServiceRepository;
@@ -85,11 +89,11 @@ public class BookingCheckinController {
         String ip = IpUtils.extractClientIp(httpRequest);
         String ua = IpUtils.extractUserAgent(httpRequest);
 
-        Booking booking = bookingRepository.findByQrToken(request.qrToken().trim())
-            .orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy lịch hẹn với mã QR này"));
-
-        Order order = orderRepository.findById(booking.getOrderId())
+        String token = request.qrToken().trim();
+        Order order = bookingRepository.orderIdForToken(token).flatMap(orderRepository::lockById)
             .orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy đơn hàng của lịch hẹn"));
+        Booking booking = bookingRepository.findByQrToken(token)
+            .orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy lịch hẹn với mã QR này"));
 
         Branch branch = branchRepository.findById(booking.getBranchId())
             .orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy chi nhánh của lịch hẹn"));
@@ -165,7 +169,7 @@ public class BookingCheckinController {
         }
 
         boolean orderReadyForCheckin = "PAID".equals(order.getStatus())
-            || ("PROCESSING".equals(order.getStatus()) && "PAY_AT_STORE".equals(order.getPaymentMethod()));
+            || ("PROCESSING".equals(order.getStatus()) && ("PAY_AT_STORE".equals(order.getPaymentMethod()) || order.recognizesRevenue()));
         if (!orderReadyForCheckin || !"CONFIRMED".equals(booking.getStatus())) {
             throw new BadRequestException("Lịch hẹn chưa hoàn tất thanh toán hoặc đã bị hủy");
         }
@@ -183,6 +187,7 @@ public class BookingCheckinController {
         }
 
         booking.checkIn(staff.getId());
+        history.add(order.getId(), staff, "Check-in QR · " + booking.getPetNameSnapshot());
         bookingRepository.save(booking);
 
         String serviceName = petServiceRepository.findById(booking.getServiceId())

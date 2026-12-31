@@ -1,5 +1,9 @@
 package com.petcare.o2o.module.order;
 
+import jakarta.persistence.LockModeType;
+import org.springframework.data.jpa.repository.Lock;
+import java.math.BigDecimal;
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.Collection;
 import java.util.List;
@@ -12,11 +16,38 @@ import org.springframework.data.repository.query.Param;
 
 public interface OrderRepository extends JpaRepository<Order, UUID> {
 
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select o from Order o where o.id = :id")
+    Optional<Order> lockById(@Param("id") UUID id);
+
     @Query("""
         SELECT o FROM Order o
-        WHERE o.createdAt BETWEEN :start AND :end OR o.status IN ('PENDING_PAYMENT', 'PROCESSING')
+        WHERE o.createdAt BETWEEN :start AND :end OR o.status IN ('PENDING_PAYMENT', 'PROCESSING', 'PAID')
+           OR o.id IN (SELECT b.orderId FROM Booking b WHERE b.bookingDate BETWEEN :fromDate AND :toDate)
         """)
-    List<Order> findForAnalytics(@Param("start") LocalDateTime start, @Param("end") LocalDateTime end);
+    List<Order> findForAnalytics(@Param("start") LocalDateTime start, @Param("end") LocalDateTime end,
+        @Param("fromDate") LocalDate fromDate, @Param("toDate") LocalDate toDate);
+
+    @Query("SELECT COUNT(o) FROM Order o WHERE o.userId=:customer AND o.status NOT IN ('CANCELLED','FAILED','EXPIRED')")
+    long activeOrderCount(@Param("customer") UUID customer);
+
+    @Query("SELECT COUNT(o) FROM Order o WHERE o.userId=:customer AND o.voucherId=:voucher AND o.status NOT IN ('CANCELLED','FAILED','EXPIRED')")
+    long voucherUses(@Param("customer") UUID customer, @Param("voucher") UUID voucher);
+
+    interface CustomerValue {
+        UUID getUserId();
+        long getPurchases();
+        BigDecimal getSpend();
+    }
+
+    @Query("""
+        SELECT o.userId AS userId, COUNT(o) AS purchases, SUM(o.totalAmount) AS spend
+        FROM Order o WHERE o.userId IN :customers AND o.createdAt < :until
+          AND (o.status IN ('PAID','COMPLETED') OR (o.status='PROCESSING' AND o.successfulPayment=true))
+        GROUP BY o.userId
+        """)
+    List<CustomerValue> lifetimeValues(@Param("customers") Collection<UUID> customers,
+                                       @Param("until") LocalDateTime until);
 
     interface FirstPurchase {
         UUID getUserId();
@@ -38,10 +69,14 @@ public interface OrderRepository extends JpaRepository<Order, UUID> {
 
     List<Order> findByStatusAndExpiresAtLessThanEqual(String status, LocalDateTime now);
 
-    List<Order> findByStatusInAndAbandonedEmailSentAtIsNullAndCreatedAtBefore(
-        List<String> statuses,
-        LocalDateTime cutoff
-    );
+    @Query("""
+        SELECT o FROM Order o WHERE o.abandonedEmailSentAt IS NULL AND o.abandonedEmailFailures < 3
+          AND o.createdAt BETWEEN :since AND :cutoff AND lower(o.customerEmail) NOT LIKE '%.invalid'
+          AND (o.status='FAILED' OR (o.status='CANCELLED' AND o.cancelReason='EXPIRED_5M_UNPAID'))
+          AND EXISTS (SELECT u.id FROM User u WHERE u.id=o.userId AND u.notifyPromoEmail=true
+                      AND u.active=true AND lower(u.email)=lower(o.customerEmail))
+        """)
+    List<Order> abandonedCandidates(@Param("since") LocalDateTime since, @Param("cutoff") LocalDateTime cutoff);
 
     List<Order> findTop10ByRefCodeAndStatusInOrderByCreatedAtDesc(String refCode, List<String> statuses);
 

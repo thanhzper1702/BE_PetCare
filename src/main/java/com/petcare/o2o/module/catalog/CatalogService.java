@@ -9,6 +9,8 @@ import com.petcare.o2o.module.catalog.CatalogDtos.ComboPackageDto;
 import com.petcare.o2o.module.catalog.CatalogDtos.PetServiceDto;
 import com.petcare.o2o.module.catalog.CatalogDtos.ProductDto;
 import com.petcare.o2o.module.catalog.CatalogDtos.ReviewItemDto;
+import com.petcare.o2o.module.order.Order;
+import com.petcare.o2o.module.order.OrderItem;
 import com.petcare.o2o.module.review.Review;
 import com.petcare.o2o.module.review.ReviewRepository;
 import jakarta.persistence.criteria.Predicate;
@@ -36,13 +38,17 @@ public class CatalogService {
     private final ReviewRepository reviewRepository;
     private final UserRepository userRepository;
 
+    private final FlashSaleService sales;
+
     public CatalogService(
+        FlashSaleService sales,
         ProductRepository productRepository,
         PetServiceRepository petServiceRepository,
         ComboPackageRepository comboPackageRepository,
         ReviewRepository reviewRepository,
         UserRepository userRepository
     ) {
+        this.sales = sales;
         this.productRepository = productRepository;
         this.petServiceRepository = petServiceRepository;
         this.comboPackageRepository = comboPackageRepository;
@@ -66,6 +72,8 @@ public class CatalogService {
 
         String normalizedSearch = VietnameseTextUtil.normalizeForSearch(search);
 
+        var offers = sales.active();
+        boolean byPrice = "price_asc".equals(sortBy) || "price_desc".equals(sortBy);
         Specification<Product> spec = (root, query, cb) -> {
             List<Predicate> predicates = new ArrayList<>();
             if (category != null && !category.isBlank() && !"ALL".equalsIgnoreCase(category)) {
@@ -75,21 +83,46 @@ public class CatalogService {
                 String pt = petType.trim().toUpperCase(Locale.ROOT);
                 predicates.add(root.get("petType").in(pt, "ALL"));
             }
-            if (minPrice != null) {
-                predicates.add(cb.greaterThanOrEqualTo(root.get("price"), minPrice));
-            }
-            if (maxPrice != null) {
-                predicates.add(cb.lessThanOrEqualTo(root.get("price"), maxPrice));
+            if (minPrice != null || maxPrice != null || byPrice) {
+                jakarta.persistence.criteria.Expression<BigDecimal> price = root.get("price");
+                if (!offers.isEmpty()) {
+                    var prices = cb.<BigDecimal>selectCase();
+                    offers.forEach((id, sale) -> prices.when(cb.equal(root.get("id"), id), sale.salePrice()));
+                    price = prices.otherwise(price);
+                }
+                if (minPrice != null) predicates.add(cb.greaterThanOrEqualTo(price, minPrice));
+                if (maxPrice != null) predicates.add(cb.lessThanOrEqualTo(price, maxPrice));
+                if (byPrice && query != null && query.getResultType() != Long.class) {
+                    query.orderBy("price_asc".equals(sortBy) ? cb.asc(price) : cb.desc(price), cb.asc(root.get("code")));
+                }
             }
             if (Boolean.TRUE.equals(isFlashSale)) {
-                predicates.add(cb.isTrue(root.get("isFlashSale")));
+                predicates.add(offers.isEmpty() ? cb.disjunction() : root.get("id").in(offers.keySet()));
+            }
+            if (query != null && query.getResultType() != Long.class) {
+                if ("newest".equals(sortBy)) {
+                    var created = root.get("createdAt");
+                    query.orderBy(cb.asc(cb.isNull(created)), cb.desc(created), cb.asc(root.get("code")));
+                } else if ("best_selling".equals(sortBy)) {
+                    var units = query.subquery(Long.class);
+                    var item = units.from(OrderItem.class);
+                    var order = units.from(Order.class);
+                    units.select(cb.sumAsLong(item.get("quantity"))).where(
+                        cb.equal(item.get("productId"), root.get("id")),
+                        cb.equal(item.get("orderId"), order.get("id")),
+                        cb.isNull(order.get("refundStatus")),
+                        cb.or(order.get("status").in("PAID", "COMPLETED"),
+                            cb.and(cb.equal(order.get("status"), "PROCESSING"),
+                                cb.isTrue(order.get("successfulPayment"))))
+                    );
+                    query.orderBy(cb.desc(cb.coalesce(units, 0L)), cb.asc(root.get("code")));
+                }
             }
             return cb.and(predicates.toArray(Predicate[]::new));
         };
 
         Sort sort = switch (sortBy == null ? "featured" : sortBy) {
-            case "price_asc" -> Sort.by(Sort.Direction.ASC, "price");
-            case "price_desc" -> Sort.by(Sort.Direction.DESC, "price");
+            case "price_asc", "price_desc", "newest", "best_selling" -> Sort.unsorted();
             case "rating_desc" -> Sort.by(Sort.Direction.DESC, "ratingAvg", "reviewCount");
             default -> Sort.by(Sort.Direction.ASC, "code");
         };
@@ -97,7 +130,7 @@ public class CatalogService {
         if (normalizedSearch.isEmpty()) {
             Page<Product> result = productRepository.findAll(spec, PageRequest.of(safePage - 1, safeSize, sort));
             List<ProductDto> items = result.getContent().stream()
-                .map(p -> ProductDto.from(p, null))
+                .map(p -> ProductDto.from(p, null, offers.get(p.getId())))
                 .toList();
 
             return new PaginatedResponse<>(
@@ -127,7 +160,7 @@ public class CatalogService {
         int fromIdx = Math.min((safePage - 1) * safeSize, total);
         int toIdx = Math.min(fromIdx + safeSize, total);
         List<ProductDto> pageItems = filtered.subList(fromIdx, toIdx).stream()
-            .map(p -> ProductDto.from(p, null))
+            .map(p -> ProductDto.from(p, null, offers.get(p.getId())))
             .toList();
         int totalPages = Math.max(1, (int) Math.ceil((double) total / safeSize));
 
@@ -144,7 +177,7 @@ public class CatalogService {
         Product product = productRepository.findBySlug(slug)
             .orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy sản phẩm: " + slug));
         List<ReviewItemDto> reviews = mapReviews(reviewRepository.findByProductIdOrderByCreatedAtDesc(product.getId()));
-        return ProductDto.from(product, reviews);
+        return ProductDto.from(product, reviews, sales.active().get(product.getId()));
     }
 
     public List<PetServiceDto> getServices() {
@@ -162,6 +195,7 @@ public class CatalogService {
 
     public List<ComboPackageDto> getCombos() {
         return comboPackageRepository.findAllByOrderByCodeAsc().stream()
+            .filter(ComboPackage::isActive)
             .map(ComboPackageDto::from)
             .toList();
     }

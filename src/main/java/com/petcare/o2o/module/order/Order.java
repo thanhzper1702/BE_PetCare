@@ -38,6 +38,45 @@ public class Order {
     @Column(nullable = false, length = 30)
     private String status;
 
+    @Column(name = "fulfillment_status", length = 30)
+    private String fulfillmentStatus;
+
+    @Column(name = "refund_status", length = 30)
+    private String refundStatus;
+
+    public String getFulfillmentStatus() {
+        if ("CANCELLED".equals(status) || "FAILED".equals(status)) return "CANCELLED";
+        if (fulfillmentStatus != null) return fulfillmentStatus;
+        return "COMPLETED".equals(status) ? "DELIVERED" : "PENDING";
+    }
+
+    public void setFulfillmentStatus(String value) { fulfillmentStatus = value; }
+    public String getRefundStatus() { return refundStatus; }
+    public void setRefundStatus(String value) { refundStatus = value; }
+
+    // Older checkouts used PAY_AT_STORE for both cash methods. Preserve the original signed return URL.
+    public String effectivePaymentMethod() {
+        if ("PAY_AT_STORE".equals(paymentMethod) && "HOME_DELIVERY".equals(deliveryMethod)
+                && "PRODUCT_ONLY".equals(orderType)) return "COD";
+        return paymentMethod;
+    }
+
+    public String paymentStatus() {
+        if (refundStatus != null) return "REFUNDED".equals(refundStatus) ? "REFUNDED" : "REFUND_PENDING";
+        if (recognizesRevenue()) return "PAID";
+        if ("FAILED".equals(status)) return "FAILED";
+        if ("CANCELLED".equals(status)) return "CANCELLED";
+        return "UNPAID";
+    }
+
+    public boolean productReceived() {
+        return "DELIVERED".equals(getFulfillmentStatus()) && recognizesRevenue();
+    }
+
+    public boolean canCancelBeforeDispatch() {
+        return !java.util.Set.of("SHIPPING", "DELIVERY_FAILED", "DELIVERED").contains(getFulfillmentStatus());
+    }
+
     // Load the payment flag for PAID too, so a PAID -> PROCESSING transition
     // returns the correct revenue flag before Hibernate reloads the entity.
     @Formula("""
@@ -46,6 +85,11 @@ public class Order {
         ) else false end
         """)
     private boolean successfulPayment;
+
+    public void recordCashPayment() {
+        successfulPayment = true;
+        status = "PROCESSING";
+    }
 
     public boolean recognizesRevenue() {
         return "PAID".equals(status) || "COMPLETED".equals(status)
@@ -117,6 +161,13 @@ public class Order {
 
     @Column(name = "abandoned_email_sent_at")
     private LocalDateTime abandonedEmailSentAt;
+
+    @Column(name = "abandoned_email_failures", nullable = false)
+    private int abandonedEmailFailures;
+
+    public void recordAbandonedEmailFailure() {
+        abandonedEmailFailures++;
+    }
 
     @Column(name = "cancel_reason", length = 250)
     private String cancelReason;

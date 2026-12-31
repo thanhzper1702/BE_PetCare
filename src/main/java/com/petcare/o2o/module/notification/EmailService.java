@@ -164,8 +164,12 @@ public class EmailService {
         }
 
         String totalFormatted = formatVnd(order.getTotalAmount());
-        boolean isPayAtStore = "PAY_AT_STORE".equalsIgnoreCase(order.getPaymentMethod());
-        String paymentMethodLabel = isPayAtStore ? "Thanh toán tại chi nhánh / COD" : "VNPay";
+        boolean isPayAtStore = !"VNPAY".equalsIgnoreCase(order.getPaymentMethod());
+        String paymentMethodLabel = switch (order.effectivePaymentMethod()) {
+            case "COD" -> "Thanh toán khi nhận hàng (COD)";
+            case "PAY_AT_STORE" -> "Thanh toán tại chi nhánh";
+            default -> "VNPay";
+        };
         String paymentVerb = isPayAtStore ? "đã được xác nhận giữ chỗ" : "đã hoàn tất thanh toán";
 
         Map<String, String> vars = new HashMap<>();
@@ -222,7 +226,7 @@ public class EmailService {
         );
     }
 
-    public void sendAbandonedOrderEmail(Order order, int itemCount) {
+    public boolean sendAbandonedOrderEmail(Order order, int itemCount) {
         String resumeUrl = feUrl() + "/gio-hang?utm_source=email&utm_medium=automation&utm_campaign=abandoned_cart";
         Map<String, String> vars = Map.of(
             "customerName", order.getCustomerName(),
@@ -233,10 +237,10 @@ public class EmailService {
             "resumeCartUtmUrl", resumeUrl
         );
         String html = renderer.render("templates/email/abandoned-cart-reminder.html", vars);
-        sendHtml(order.getCustomerEmail(), "Đơn hàng PetCare #" + order.getOrderCode() + " của bạn vẫn đang chờ", html);
+        return sendHtml(order.getCustomerEmail(), "Đơn hàng PetCare #" + order.getOrderCode() + " của bạn vẫn đang chờ", html);
     }
 
-    public void sendCareReminderEmail(
+    public boolean sendCareReminderEmail(
         String toEmail,
         String customerName,
         String reminderType,
@@ -262,14 +266,14 @@ public class EmailService {
             "rebookUtmUrl", rebookUrl
         );
         String html = renderer.render("templates/email/vaccine-spa-reminder.html", vars);
-        sendHtml(toEmail, "Nhắc lịch " + reminderType + " cho bé " + petName + " - PetCare", html);
+        return sendHtml(toEmail, "Nhắc lịch " + reminderType + " cho bé " + petName + " - PetCare", html);
     }
 
-    private void sendHtml(String to, String subject, String htmlBody) {
-        sendHtmlWithAttachments(to, subject, htmlBody, null, null, null, null);
+    private boolean sendHtml(String to, String subject, String htmlBody) {
+        return sendHtmlWithAttachments(to, subject, htmlBody, null, null, null, null);
     }
 
-    private void sendHtmlWithAttachments(
+    private boolean sendHtmlWithAttachments(
         String to,
         String subject,
         String htmlBody,
@@ -278,9 +282,9 @@ public class EmailService {
         String pdfFilename,
         byte[] pdfBytes
     ) {
-        if (to == null || to.isBlank()) {
+        if (to == null || to.isBlank() || to.toLowerCase(java.util.Locale.ROOT).endsWith(".invalid")) {
             log.warn("[Email] Bỏ qua gửi email '{}' vì thiếu địa chỉ người nhận", subject);
-            return;
+            return false;
         }
 
         String brevoApiKey = resolveBrevoApiKey();
@@ -292,9 +296,9 @@ public class EmailService {
                     subject,
                     to
                 );
-                return;
+                return false;
             }
-            sendViaBrevoApi(
+            return sendViaBrevoApi(
                 brevoApiKey,
                 senderEmail,
                 resolveSenderName(),
@@ -306,13 +310,12 @@ public class EmailService {
                 pdfFilename,
                 pdfBytes
             );
-            return;
         }
 
         JavaMailSender sender = mailSenderProvider.getIfAvailable();
         if (sender == null || mailUsername == null || mailUsername.isBlank()) {
             log.info("[Email Dry-Run] To={}, Subject='{}' (BREVO_API_KEY và MAIL_USERNAME chưa cấu hình)", to, subject);
-            return;
+            return false;
         }
         try {
             MimeMessage msg = sender.createMimeMessage();
@@ -332,13 +335,14 @@ public class EmailService {
                 helper.addAttachment(pdfFilename, new ByteArrayResource(pdfBytes), "application/pdf");
             }
             sender.send(msg);
-            log.info("[SMTP] Đã gửi email '{}' tới {}", subject, to);
+            return true;
         } catch (Exception ex) {
             log.warn("[SMTP] Không thể gửi email tới {}: {}", to, ex.getMessage());
         }
+        return false;
     }
 
-    private void sendViaBrevoApi(
+    private boolean sendViaBrevoApi(
         String apiKey,
         String senderEmail,
         String senderName,
@@ -390,7 +394,7 @@ public class EmailService {
             );
             int status = response.statusCode();
             if (status >= 200 && status < 300) {
-                log.info("[Brevo] Đã gửi email '{}' tới {} (HTTP {}, body={})", subject, to, status, response.body());
+                return true;
             } else {
                 log.warn("[Brevo] Gửi email '{}' tới {} thất bại (HTTP {}): {}", subject, to, status, response.body());
             }
@@ -400,6 +404,7 @@ public class EmailService {
         } catch (Exception ex) {
             log.warn("[Brevo] Lỗi kết nối khi gửi email '{}' tới {}: {}", subject, to, ex.getMessage());
         }
+        return false;
     }
 
     private String resolveBrevoApiKey() {

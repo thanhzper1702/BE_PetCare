@@ -22,6 +22,9 @@ public final class AdminDtos {
         BigDecimal totalAmount,
         String deliveryMethod,
         String paymentMethod,
+        String paymentStatus,
+        String fulfillmentStatus,
+        String refundStatus,
         String shippingAddress,
         String voucherCode,
         String utmSource,
@@ -89,6 +92,9 @@ public final class AdminDtos {
         BigDecimal maxDiscount,
         Boolean active,
         Integer usageLimit,
+        Integer perCustomer,
+        Boolean newCustomerOnly,
+        Boolean stackable,
         String expiresAt
     ) {}
 
@@ -104,7 +110,14 @@ public final class AdminDtos {
         int completedOrders,
         double crossSellRatePct,
         double crossSellAovLiftPct,
-        int avgUtilizationPct,
+        double avgUtilizationPct,
+        int bookedSlots,
+        int slotCapacity,
+        int bookingCustomers,
+        int accessoryCustomers,
+        int mixedCustomers,
+        double mixedOrderSharePct,
+        BigDecimal avgPeriodSpend,
         BigDecimal avgClv
     ) {}
 
@@ -127,6 +140,7 @@ public final class AdminDtos {
         BigDecimal serviceRevenue,
         BigDecimal vnpayRevenue,
         BigDecimal storeRevenue,
+        BigDecimal codRevenue,
         BigDecimal avgOrderValue,
         Integer crossSellOrders,
         Double growthPct
@@ -160,7 +174,8 @@ public final class AdminDtos {
         String branchId,
         String branchShortName,
         String startTime,
-        int utilizationPct,
+        double utilizationPct,
+        int held,
         int bookings,
         int capacity,
         BigDecimal revenue

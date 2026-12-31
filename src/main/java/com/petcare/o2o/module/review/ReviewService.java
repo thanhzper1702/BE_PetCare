@@ -186,8 +186,8 @@ public class ReviewService {
             if (!order.getUserId().equals(userId)) {
                 throw new ForbiddenException("Đơn hàng không thuộc tài khoản của bạn.");
             }
-            if (!isEligibleOrderStatus(order.getStatus())) {
-                throw new ForbiddenException("Chỉ có thể đánh giá sản phẩm sau khi đơn hàng đã thanh toán hoặc hoàn tất.");
+            if (!order.productReceived()) {
+                throw new ForbiddenException("Chỉ có thể đánh giá sản phẩm sau khi nhận hàng.");
             }
             boolean hasProduct = orderItemRepository.findByOrderId(orderId).stream()
                 .anyMatch(it -> productId.equals(it.getProductId()));
@@ -201,11 +201,11 @@ public class ReviewService {
         }
 
         List<UUID> eligibleOrderIds = orderRepository.findByUserIdOrderByCreatedAtDesc(userId).stream()
-            .filter(o -> isEligibleOrderStatus(o.getStatus()))
+            .filter(Order::productReceived)
             .map(Order::getId)
             .toList();
         if (eligibleOrderIds.isEmpty()) {
-            throw new ForbiddenException("Chỉ khách hàng đã mua và thanh toán/hoàn tất đơn hàng chứa sản phẩm này mới có thể đánh giá.");
+            throw new ForbiddenException("Chỉ khách hàng đã nhận sản phẩm này mới có thể đánh giá.");
         }
 
         Set<UUID> ordersWithProduct = orderItemRepository.findByOrderIdIn(eligibleOrderIds).stream()
@@ -213,7 +213,7 @@ public class ReviewService {
             .map(it -> it.getOrderId())
             .collect(Collectors.toCollection(LinkedHashSet::new));
         if (ordersWithProduct.isEmpty()) {
-            throw new ForbiddenException("Chỉ khách hàng đã mua và thanh toán/hoàn tất đơn hàng chứa sản phẩm này mới có thể đánh giá.");
+            throw new ForbiddenException("Chỉ khách hàng đã nhận sản phẩm này mới có thể đánh giá.");
         }
 
         for (UUID ordId : eligibleOrderIds) {
@@ -233,11 +233,11 @@ public class ReviewService {
             if (!order.getUserId().equals(userId)) {
                 throw new ForbiddenException("Đơn hàng không thuộc tài khoản của bạn.");
             }
-            if (!isEligibleOrderStatus(order.getStatus())) {
-                throw new ForbiddenException("Chỉ có thể đánh giá dịch vụ sau khi đơn hàng đã thanh toán hoặc hoàn tất.");
+            if (!order.recognizesRevenue()) {
+                throw new ForbiddenException("Chỉ có thể đánh giá dịch vụ sau khi hoàn thành và thanh toán.");
             }
             boolean hasService = bookingRepository.findByOrderId(orderId).stream()
-                .anyMatch(bk -> serviceId.equals(bk.getServiceId()) && !"CANCELLED".equalsIgnoreCase(bk.getStatus()));
+                .anyMatch(bk -> serviceId.equals(bk.getServiceId()) && "COMPLETED".equals(bk.getStatus()));
             if (!hasService) {
                 throw new ForbiddenException("Đơn hàng này không chứa lịch hẹn dịch vụ hợp lệ để đánh giá.");
             }
@@ -248,19 +248,19 @@ public class ReviewService {
         }
 
         List<UUID> eligibleOrderIds = orderRepository.findByUserIdOrderByCreatedAtDesc(userId).stream()
-            .filter(o -> isEligibleOrderStatus(o.getStatus()))
+            .filter(Order::recognizesRevenue)
             .map(Order::getId)
             .toList();
         if (eligibleOrderIds.isEmpty()) {
-            throw new ForbiddenException("Chỉ khách hàng đã đặt và thanh toán/hoàn tất dịch vụ này mới có thể đánh giá.");
+            throw new ForbiddenException("Chỉ khách hàng đã sử dụng và thanh toán dịch vụ này mới có thể đánh giá.");
         }
 
         Set<UUID> ordersWithService = bookingRepository.findByOrderIdIn(eligibleOrderIds).stream()
-            .filter(bk -> serviceId.equals(bk.getServiceId()) && !"CANCELLED".equalsIgnoreCase(bk.getStatus()))
+            .filter(bk -> serviceId.equals(bk.getServiceId()) && "COMPLETED".equals(bk.getStatus()))
             .map(bk -> bk.getOrderId())
             .collect(Collectors.toCollection(LinkedHashSet::new));
         if (ordersWithService.isEmpty()) {
-            throw new ForbiddenException("Chỉ khách hàng đã đặt và thanh toán/hoàn tất dịch vụ này mới có thể đánh giá.");
+            throw new ForbiddenException("Chỉ khách hàng đã sử dụng và thanh toán dịch vụ này mới có thể đánh giá.");
         }
 
         for (UUID ordId : eligibleOrderIds) {
@@ -297,10 +297,6 @@ public class ReviewService {
             return BigDecimal.ZERO.setScale(1, RoundingMode.HALF_UP);
         }
         return BigDecimal.valueOf(avg).setScale(1, RoundingMode.HALF_UP);
-    }
-
-    private boolean isEligibleOrderStatus(String status) {
-        return "PAID".equals(status) || "COMPLETED".equals(status);
     }
 
     private UUID parseOrderId(String raw) {

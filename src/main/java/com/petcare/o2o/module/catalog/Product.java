@@ -6,6 +6,7 @@ import jakarta.persistence.Id;
 import jakarta.persistence.Table;
 import jakarta.persistence.Version;
 import java.math.BigDecimal;
+import java.time.OffsetDateTime;
 import java.util.UUID;
 
 @Entity
@@ -17,6 +18,9 @@ public class Product {
 
     @Column(nullable = false, unique = true, length = 50)
     private String code;
+
+    @Column(name = "created_at", insertable = false, updatable = false)
+    private OffsetDateTime createdAt;
 
     @Column(nullable = false, unique = true, length = 60)
     private String sku;
@@ -60,15 +64,6 @@ public class Product {
     @Column(name = "review_count", nullable = false)
     private Integer reviewCount;
 
-    @Column(name = "is_flash_sale", nullable = false)
-    private Boolean isFlashSale = false;
-
-    @Column(name = "flash_sale_sold", nullable = false)
-    private Integer flashSaleSold = 0;
-
-    @Column(name = "flash_sale_limit")
-    private Integer flashSaleLimit;
-
     @Version
     @Column(nullable = false)
     private Long version = 0L;
@@ -78,17 +73,11 @@ public class Product {
             throw new IllegalStateException("Không đủ tồn kho cho sản phẩm: " + this.name);
         }
         this.stockQty -= qty;
-        if (Boolean.TRUE.equals(this.isFlashSale)) {
-            this.flashSaleSold += qty;
-        }
     }
 
     public void restoreStock(int qty) {
         if (qty <= 0) return;
         this.stockQty += qty;
-        if (Boolean.TRUE.equals(this.isFlashSale)) {
-            this.flashSaleSold = Math.max(0, this.flashSaleSold - qty);
-        }
     }
 
     public UUID getId() {
@@ -217,30 +206,6 @@ public class Product {
 
     public void setReviewCount(Integer reviewCount) {
         this.reviewCount = reviewCount;
-    }
-
-    public Boolean getIsFlashSale() {
-        return isFlashSale;
-    }
-
-    public void setIsFlashSale(Boolean flashSale) {
-        isFlashSale = flashSale;
-    }
-
-    public Integer getFlashSaleSold() {
-        return flashSaleSold;
-    }
-
-    public void setFlashSaleSold(Integer flashSaleSold) {
-        this.flashSaleSold = flashSaleSold;
-    }
-
-    public Integer getFlashSaleLimit() {
-        return flashSaleLimit;
-    }
-
-    public void setFlashSaleLimit(Integer flashSaleLimit) {
-        this.flashSaleLimit = flashSaleLimit;
     }
 
     public Long getVersion() {

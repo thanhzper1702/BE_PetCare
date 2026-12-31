@@ -154,19 +154,19 @@ public class VnpayController {
         HttpServletRequest request
     ) {
         String method = params.get("method");
-        if ("PAY_AT_STORE".equalsIgnoreCase(method)) {
+        if ("PAY_AT_STORE".equals(method) || "COD".equals(method)) {
             String txnRef = params.get("vnp_TxnRef");
             if (txnRef == null || txnRef.isBlank()) {
                 throw new BadRequestException("Thiếu mã đơn hàng vnp_TxnRef");
             }
             Order order = orderRepository.findByOrderCode(txnRef.trim()).orElse(null);
-            if (order == null || !"PAY_AT_STORE".equals(order.getPaymentMethod())) {
+            if (order == null || !method.equals(order.getPaymentMethod())) {
                 throw new ForbiddenException("Không có quyền xem thông tin đơn hàng này hoặc chữ ký xác nhận không hợp lệ.");
             }
             String providedSig = params.get("sig");
             String expectedSig = HmacUtil.hmacSha256Hex(
                 appProperties.security().invoiceHmacSecret(),
-                "PAY_AT_STORE:" + order.getId() + ":" + order.getOrderCode()
+                method + ":" + order.getId() + ":" + order.getOrderCode()
             );
             boolean validSig = providedSig != null && !providedSig.isBlank()
                 && HmacUtil.constantTimeEquals(expectedSig, providedSig.trim());
@@ -180,7 +180,7 @@ public class VnpayController {
                     IpUtils.extractUserAgent(request),
                     "DENIED",
                     true,
-                    "Unauthorized PAY_AT_STORE return access attempt for order " + txnRef
+                    "Unauthorized cash order return access attempt for order " + txnRef
                 );
                 throw new ForbiddenException("Không có quyền xem thông tin đơn hàng này hoặc chữ ký xác nhận không hợp lệ.");
             }
@@ -261,14 +261,14 @@ public class VnpayController {
 
         OrderRecordDto orderDto = orderMapperService.toOrderRecordDto(order);
 
-        if ("PAID".equals(order.getStatus())) {
+        if (order.recognizesRevenue() && "VNPAY".equals(order.getPaymentMethod())) {
             return ResponseEntity.ok(new VnpayReturnResponse(
                 true,
                 order.getOrderCode(),
                 order.getStatus(),
                 vnpResponseCode,
                 false,
-                "Thanh toán VNPay thành công! Email xác nhận kèm mã QR check-in đã được gửi đến bạn.",
+                "Thanh toán VNPay thành công. Bạn có thể xem đơn và mã QR lịch hẹn trong tài khoản.",
                 orderDto
             ));
         }

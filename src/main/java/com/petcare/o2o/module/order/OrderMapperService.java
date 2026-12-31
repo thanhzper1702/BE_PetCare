@@ -120,12 +120,16 @@ public class OrderMapperService {
                 ord.getShippingFee(),
                 ord.getTotalAmount(),
                 ord.getDeliveryMethod(),
-                ord.getPaymentMethod(),
+                ord.effectivePaymentMethod(),
+                ord.paymentStatus(),
+                prodDtos.isEmpty() ? null : ord.getFulfillmentStatus(),
+                ord.getRefundStatus(),
                 ord.getShippingAddress(),
                 ord.getVoucherCode(),
                 ord.getUtmSource(),
                 ord.getRefCode(),
                 baseUrl + "/api/orders/" + ord.getId() + "/invoice.pdf?sig=" + sig,
+                ord.recognizesRevenue(),
                 prodDtos,
                 bkDtos
             );

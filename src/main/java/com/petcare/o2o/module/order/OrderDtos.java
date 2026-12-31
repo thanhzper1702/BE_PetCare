@@ -25,6 +25,9 @@ public final class OrderDtos {
         boolean active,
         int usageCount,
         Integer usageLimit,
+        Integer perCustomer,
+        boolean newCustomerOnly,
+        boolean stackable,
         LocalDateTime expiresAt
     ) {
         public static VoucherRuleDto from(Voucher v) {
@@ -39,6 +42,7 @@ public final class OrderDtos {
                 Boolean.TRUE.equals(v.getActive()),
                 v.getUsedCount() != null ? v.getUsedCount() : 0,
                 v.getUsageLimit(),
+                v.getPerCustomer(), v.isNewCustomerOnly(), v.isStackable(),
                 v.getExpiresAt()
             );
         }
@@ -49,7 +53,8 @@ public final class OrderDtos {
         String code,
         @NotNull(message = "Subtotal không hợp lệ")
         @DecimalMin("0")
-        BigDecimal subtotal
+        BigDecimal subtotal,
+        Boolean hasOtherDiscount
     ) {}
 
     public record VoucherValidationResult(
@@ -64,7 +69,8 @@ public final class OrderDtos {
         @NotBlank String productId,
         @Min(1) int quantity,
         Boolean isCrossSell,
-        String comboId
+        String comboId,
+        BigDecimal expectedUnitPrice
     ) {}
 
     public record PetInfoRequest(
@@ -110,6 +116,7 @@ public final class OrderDtos {
         String voucherCode,
         @Valid List<ProductLineRequest> productItems,
         @Valid List<BookingLineRequest> bookingItems,
+        BigDecimal expectedTotal,
         AttributionRequest attribution
     ) {}
 
@@ -155,11 +162,15 @@ public final class OrderDtos {
         BigDecimal totalAmount,
         String deliveryMethod,
         String paymentMethod,
+        String paymentStatus,
+        String fulfillmentStatus,
+        String refundStatus,
         String shippingAddress,
         String voucherCode,
         String utmSource,
         String refCode,
         String invoicePdfUrl,
+        boolean revenueRecognized,
         List<OrderProductItemDto> productItems,
         List<OrderBookingDto> bookings
     ) {}

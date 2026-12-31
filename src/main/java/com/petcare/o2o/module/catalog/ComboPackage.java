@@ -38,11 +38,14 @@ public class ComboPackage {
     @Column(name = "original_total", nullable = false, precision = 14, scale = 2)
     private BigDecimal originalTotal;
 
-    @Column(name = "badge_text", nullable = false, length = 100)
-    private String badgeText;
-
     @Column(name = "image_url", nullable = false, length = 500)
     private String imageUrl;
+
+    @Column(nullable = false)
+    private boolean active = true;
+
+    public boolean isActive() { return active; }
+    public void setActive(boolean active) { this.active = active; }
 
     public BigDecimal calcSavings() {
         if (originalTotal == null || comboPrice == null) {
@@ -121,14 +124,6 @@ public class ComboPackage {
 
     public void setOriginalTotal(BigDecimal originalTotal) {
         this.originalTotal = originalTotal;
-    }
-
-    public String getBadgeText() {
-        return badgeText;
-    }
-
-    public void setBadgeText(String badgeText) {
-        this.badgeText = badgeText;
     }
 
     public String getImageUrl() {

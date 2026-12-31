@@ -4,6 +4,7 @@ Backend REST API cho nền tảng TMĐT Đặt lịch Spa/Khám thú y & Bán ph
 
 ## Tính năng & Quy tắc đã triển khai
 - **Bắt buộc đăng nhập (JWT + RBAC):** Khách vãng lai không được đặt lịch/checkout (`401 Unauthorized`); phân quyền `CUSTOMER`, `STAFF`, `ADMIN` và ghi nhật ký `SecurityAuditLog`.
+- [Tài liệu bảo mật và minh chứng kiểm thử](docs/BAO_MAT_VA_KIEM_THU.md)
 - **Giữ chỗ ngay khi Checkout & Tự hủy sau 5 phút:** Nguyên tử hóa giữ `BranchTimeSlot`, trừ `Product.stockQty` (hỗ trợ `isFlashSale`), khóa lượt `Voucher` bằng Optimistic Locking (`@Version`) + SQL atomic update; `OrderExpirationJob` chạy mỗi 30 giây giải phóng các đơn quá 5 phút chưa thanh toán.
 - **VNPay Sandbox (Return + IPN Idempotent):** Ký/verify `HMAC-SHA512`, chống ghi trùng đơn `PAID`, xử lý xung đột thanh toán trễ sau khi đơn hết hạn.
 - **QR Check-in & Hóa đơn PDF ký số:** Sinh `qrToken` + `qrSignature` (`HMAC-SHA256`), ảnh QR PNG (ZXing) và hóa đơn PDF tiếng Việt (OpenPDF) kèm `invoiceSignature`.
@@ -38,3 +39,4 @@ Flyway V7 khởi tạo mục tiêu tháng dùng chung với giá trị ban đầ
 - [docs/class-diagram-petcare.puml](./docs/class-diagram-petcare.puml)
 
 - [Chương 6 và hướng dẫn chạy seed/ETL SV3](./docs/SV3_ANALYTICS.md)
+- [Dữ liệu demo hiện tại, tài khoản thực hành và bảng đối chiếu Dashboard](./docs/DEMO_HISTORY_2026-12-30.md)

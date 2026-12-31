@@ -8,6 +8,13 @@ BEGIN;
 
 SELECT pg_advisory_xact_lock(430984003);
 
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM orders WHERE session_id LIKE 'pcdemo2-%') THEN
+        RAISE EXCEPTION 'PetCare demo v2 already installed. Do not mix it with SV3 v1.';
+    END IF;
+END $$;
+
 CREATE TEMP TABLE sv3_products (
     item_no integer PRIMARY KEY,
     asset text NOT NULL,

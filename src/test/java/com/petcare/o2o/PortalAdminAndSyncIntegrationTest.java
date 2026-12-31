@@ -34,6 +34,7 @@ import org.springframework.test.web.servlet.MvcResult;
 @AutoConfigureMockMvc
 @ActiveProfiles("test")
 class PortalAdminAndSyncIntegrationTest {
+    @Autowired private JdbcTemplate testDb;
 
     @Autowired
     private MockMvc mockMvc;
@@ -57,6 +58,70 @@ class PortalAdminAndSyncIntegrationTest {
             .andExpect(status().isOk())
             .andReturn();
         return objectMapper.readTree(res.getResponse().getContentAsString()).get("accessToken").asText();
+    }
+
+    @Test
+    @Transactional
+    void dashboardSeparatesServiceDateCustomerHistoryAndSameOrderAccessories(@Autowired jakarta.persistence.EntityManager em) throws Exception {
+        testDb.update("""
+            INSERT INTO orders(id,user_id,order_code,order_type,delivery_method,status,customer_name,
+              customer_email,customer_phone,subtotal,total_amount,expires_at,created_at)
+            SELECT random_uuid(),u.id,x.code,'MIXED_CROSS_SELL','PICKUP_AT_BRANCH','COMPLETED','Test',
+              u.email,u.phone,100000,100000,x.placed,x.placed FROM users u CROSS JOIN
+              (VALUES ('KPI-1',TIMESTAMP '2024-02-28 10:00:00'), ('KPI-2',TIMESTAMP '2024-03-12 09:00:00'),
+                ('KPI-3',TIMESTAMP '2024-04-01 09:00:00')) x(code,placed) WHERE u.email='minhanh@petcare.vn'
+            """);
+        testDb.update("""
+            INSERT INTO order_items(id,order_id,product_id,product_name_snapshot,unit_price_snapshot,quantity)
+            SELECT random_uuid(),o.id,p.id,p.name,40000,1 FROM orders o JOIN products p
+              ON p.id=(SELECT id FROM products WHERE category='ACCESSORY' ORDER BY code LIMIT 1)
+              WHERE o.order_code LIKE 'KPI-%'
+            """);
+        testDb.update("""
+            INSERT INTO pets(id,user_id,name,species,weight_kg,created_at)
+            SELECT random_uuid(),id,'KPI-Pet','DOG',3,TIMESTAMP '2024-01-01 00:00:00'
+            FROM users WHERE email='minhanh@petcare.vn'
+            """);
+        testDb.update("""
+            INSERT INTO branch_time_slots(id,branch_id,slot_date,start_time,end_time,max_capacity)
+            SELECT random_uuid(),b.id,DATE '2024-03-12',t.start_at,t.end_at,t.capacity FROM branches b CROSS JOIN
+              (VALUES (TIME '11:30:00',TIME '12:30:00',2),(TIME '16:00:00',TIME '17:00:00',8))
+              t(start_at,end_at,capacity) WHERE b.code='br_q1'
+            """);
+        testDb.update("""
+            INSERT INTO bookings(id,order_id,branch_id,slot_id,service_id,pet_id,booking_date,start_time,end_time,
+              pet_name_snapshot,service_price_snapshot,status,qr_token,qr_signature)
+            SELECT random_uuid(),o.id,t.branch_id,t.id,(SELECT id FROM pet_services ORDER BY code LIMIT 1),p.id,
+              t.slot_date,t.start_time,t.end_time,p.name,60000,'COMPLETED',o.order_code,'test'
+            FROM orders o JOIN pets p ON p.user_id=o.user_id AND p.name='KPI-Pet'
+              JOIN branch_time_slots t ON t.slot_date=DATE '2024-03-12'
+              AND t.start_time=CASE WHEN o.order_code='KPI-1' THEN TIME '11:30:00' ELSE TIME '16:00:00' END
+              WHERE o.order_code IN ('KPI-1','KPI-2')
+            """);
+        var admin = user("bi-test").roles("ADMIN");
+        mockMvc.perform(get("/api/admin/analytics/overview").with(admin)
+                .param("periodType", "DAY").param("anchorDate", "2024-03-12"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.kpis.totalOrders").value(1))
+            .andExpect(jsonPath("$.kpis.avgClv").value(200000))
+            .andExpect(jsonPath("$.kpis.avgPeriodSpend").value(100000))
+            .andExpect(jsonPath("$.kpis.bookingCustomers").value(1))
+            .andExpect(jsonPath("$.kpis.accessoryCustomers").value(1))
+            .andExpect(jsonPath("$.kpis.crossSellRatePct").value(100.0))
+            .andExpect(jsonPath("$.heatmapSlots[0]").value("11:30"))
+            .andExpect(jsonPath("$.heatmapSlots[1]").value("16:00"))
+            .andExpect(jsonPath("$.kpis.bookedSlots").value(2))
+            .andExpect(jsonPath("$.kpis.slotCapacity").value(10))
+            .andExpect(jsonPath("$.kpis.avgUtilizationPct").value(20.0));
+        testDb.update("update bookings set status='CANCELLED' where qr_token='KPI-2'");
+        em.clear(); // JDBC changed the row outside Hibernate's persistence context.
+        mockMvc.perform(get("/api/admin/analytics/overview").with(admin)
+                .param("periodType", "DAY").param("anchorDate", "2024-03-12"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.kpis.bookingCustomers").value(0))
+            .andExpect(jsonPath("$.kpis.accessoryCustomers").value(0))
+            .andExpect(jsonPath("$.kpis.bookedSlots").value(1))
+            .andExpect(jsonPath("$.kpis.avgUtilizationPct").value(10.0));
     }
 
     @Test
@@ -497,8 +562,7 @@ class PortalAdminAndSyncIntegrationTest {
             .andExpect(jsonPath("$.monthlyTrend[0].avgOrderValue").exists())
             .andExpect(jsonPath("$.utmAttribution[0].visits").exists())
             .andExpect(jsonPath("$.heatmapCells").isArray())
-            .andExpect(jsonPath("$.heatmapSlots[0]").value("08:30"))
-            .andExpect(jsonPath("$.heatmapSlots[8]").value("19:00"))
+            .andExpect(jsonPath("$.heatmapSlots").isArray())
             .andExpect(jsonPath("$.crossSell[0].revenue").exists())
             .andExpect(jsonPath("$.clvSegments[0].tier").value("Mới (1 đơn)"))
             .andExpect(jsonPath("$.clvSegments[0].totalRevenue").exists())
@@ -989,6 +1053,18 @@ class PortalAdminAndSyncIntegrationTest {
             .andReturn();
         String completedOrderId = objectMapper.readTree(ordRes.getResponse().getContentAsString()).get("orderId").asText();
 
+        String statusUrl = "/api/admin/orders/" + completedOrderId + "/status";
+        mockMvc.perform(patch(statusUrl).header("Authorization", "Bearer " + adminToken)
+                .contentType(MediaType.APPLICATION_JSON).content("{\"status\":\"COMPLETED\"}"))
+            .andExpect(status().isConflict());
+        testDb.update("update bookings set status='CHECKED_IN' where order_id=?", UUID.fromString(completedOrderId));
+        mockMvc.perform(patch(statusUrl).header("Authorization", "Bearer " + adminToken)
+                .contentType(MediaType.APPLICATION_JSON).content("{\"status\":\"PAID\"}"))
+            .andExpect(status().isOk());
+        assertThat(testDb.queryForObject("select count(*) from payment_transactions where order_id=? " +
+            "and status='SUCCESS' and not checksum_verified", Integer.class, UUID.fromString(completedOrderId))).isEqualTo(1);
+        // Simulate the completed service for this review test. QR is covered separately.
+        testDb.update("update bookings set status='COMPLETED' where order_id=?", UUID.fromString(completedOrderId));
         mockMvc.perform(patch("/api/admin/orders/" + completedOrderId + "/status")
                 .header("Authorization", "Bearer " + adminToken)
                 .contentType(MediaType.APPLICATION_JSON)
@@ -1285,11 +1361,28 @@ class PortalAdminAndSyncIntegrationTest {
             .andExpect(status().isForbidden());
 
         // 4. Mark order COMPLETED -> customer can review once (201) & duplicate is rejected (409)
-        mockMvc.perform(patch("/api/admin/orders/" + orderId + "/status")
-                .header("Authorization", "Bearer " + adminToken)
-                .contentType(MediaType.APPLICATION_JSON)
-                .content("{\"status\":\"COMPLETED\"}"))
+        String statusUrl = "/api/admin/orders/" + orderId + "/status";
+        mockMvc.perform(patch(statusUrl).header("Authorization", "Bearer " + adminToken)
+                .contentType(MediaType.APPLICATION_JSON).content("{\"status\":\"COMPLETED\"}"))
+            .andExpect(status().isConflict());
+        for (String next : java.util.List.of("PROCESSING", "READY")) {
+            mockMvc.perform(patch(statusUrl).header("Authorization", "Bearer " + adminToken)
+                    .contentType(MediaType.APPLICATION_JSON).content("{\"status\":\"" + next + "\"}"))
+                .andExpect(status().isOk());
+        }
+        mockMvc.perform(patch(statusUrl).header("Authorization", "Bearer " + adminToken)
+                .contentType(MediaType.APPLICATION_JSON).content("{\"status\":\"PAID\"}"))
             .andExpect(status().isOk());
+        assertThat(testDb.queryForObject("select count(*) from payment_transactions where order_id=? " +
+            "and status='SUCCESS' and not checksum_verified", Integer.class, UUID.fromString(orderId))).isEqualTo(1);
+        mockMvc.perform(patch(statusUrl).header("Authorization", "Bearer " + adminToken)
+                .contentType(MediaType.APPLICATION_JSON).content("{\"status\":\"COMPLETED\"}"))
+            .andExpect(status().isConflict());
+        mockMvc.perform(patch(statusUrl).header("Authorization", "Bearer " + adminToken)
+                .contentType(MediaType.APPLICATION_JSON).content("{\"status\":\"DELIVERED\"}"))
+            .andExpect(status().isOk());
+        assertThat(testDb.queryForObject("select status from orders where id=?", String.class,
+            UUID.fromString(orderId))).isEqualTo("COMPLETED");
 
         MvcResult revRes = mockMvc.perform(post("/api/reviews")
                 .header("Authorization", "Bearer " + customerToken)

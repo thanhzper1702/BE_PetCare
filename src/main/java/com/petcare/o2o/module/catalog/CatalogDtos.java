@@ -43,9 +43,13 @@ public final class CatalogDtos {
         boolean isFlashSale,
         Integer flashSaleSold,
         Integer flashSaleLimit,
+        BigDecimal regularPrice,
+        BigDecimal listPrice,
+        java.util.UUID flashSaleId,
+        java.time.OffsetDateTime flashSaleEndsAt,
         List<ReviewItemDto> reviews
     ) {
-        public static ProductDto from(Product p, List<ReviewItemDto> reviews) {
+        public static ProductDto from(Product p, List<ReviewItemDto> reviews, FlashSaleService.Campaign sale) {
             return new ProductDto(
                 p.getId().toString(),
                 p.getCode(),
@@ -57,16 +61,19 @@ public final class CatalogDtos {
                 p.getCategory(),
                 p.getPetType(),
                 p.getBrand(),
-                p.getPrice(),
-                p.getOriginalPrice(),
+                sale == null ? p.getPrice() : sale.salePrice(),
+                sale == null ? p.getOriginalPrice() : p.getPrice(),
                 p.getStockQty(),
                 p.getImageUrl(),
                 R2StorageService.extractObjectKey(p.getImageUrl()),
                 p.getRatingAvg(),
                 p.getReviewCount(),
-                Boolean.TRUE.equals(p.getIsFlashSale()),
-                p.getFlashSaleSold(),
-                p.getFlashSaleLimit(),
+                sale != null,
+                sale == null ? 0 : sale.sold(),
+                sale == null ? null : sale.quota(),
+                p.getPrice(), p.getOriginalPrice(),
+                sale == null ? null : sale.id(),
+                sale == null ? null : sale.endsAt(),
                 reviews
             );
         }
@@ -130,7 +137,7 @@ public final class CatalogDtos {
         BigDecimal comboPrice,
         BigDecimal originalTotal,
         BigDecimal savings,
-        String badgeText,
+        boolean active,
         String imageUrl
     ) {
         public static ComboPackageDto from(ComboPackage c) {
@@ -145,7 +152,7 @@ public final class CatalogDtos {
                 c.getComboPrice(),
                 c.getOriginalTotal(),
                 c.calcSavings(),
-                c.getBadgeText(),
+                c.isActive(),
                 c.getImageUrl()
             );
         }

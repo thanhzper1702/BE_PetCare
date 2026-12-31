@@ -1,5 +1,7 @@
 # Chương 6 · Dữ liệu và phân tích PetCare O2O
 
+> Bản 340 đơn bên dưới là bộ dữ liệu cũ. PostgreSQL của nhóm đã chuyển sang [bộ thực hành 496 đơn ngày 30/12/2026](./DEMO_HISTORY_2026-12-30.md). Dùng bảng số liệu mới khi đối chiếu với Dashboard.
+
 ## 6.1 Nguồn dữ liệu và mô hình quan hệ
 
 Danh mục sản phẩm, dịch vụ, chi nhánh, combo và voucher lấy từ PostgreSQL sau Flyway V1–V6. Dữ liệu giao dịch và hành vi mô phỏng bổ sung 180 ngày lịch sử, kết thúc vào ngày được chọn. Khi chạy mới, ngày kết thúc mặc định là hôm qua. Dữ liệu trực tiếp phát sinh từ checkout, thanh toán, thu thập sự kiện frontend và nhật ký vận hành.

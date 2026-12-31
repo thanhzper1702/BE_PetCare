@@ -18,6 +18,7 @@ import com.petcare.o2o.module.branch.BranchTimeSlotRepository;
 import com.petcare.o2o.module.branch.SlotGeneratorService;
 import com.petcare.o2o.module.catalog.CatalogService;
 import com.petcare.o2o.module.catalog.ComboPackage;
+import com.petcare.o2o.module.catalog.FlashSaleService;
 import com.petcare.o2o.module.catalog.PetService;
 import com.petcare.o2o.module.catalog.Product;
 import com.petcare.o2o.module.catalog.ProductRepository;
@@ -48,9 +49,11 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
@@ -67,6 +70,7 @@ public class CheckoutService {
 
     private final UserRepository userRepository;
     private final VoucherRepository voucherRepository;
+    private final OrderHistory history;
     private final OrderRepository orderRepository;
     private final OrderItemRepository orderItemRepository;
     private final BookingRepository bookingRepository;
@@ -84,9 +88,13 @@ public class CheckoutService {
     private final NotificationService notificationService;
     private final AppProperties appProperties;
 
+    private final FlashSaleService sales;
+
     public CheckoutService(
+        FlashSaleService sales,
         UserRepository userRepository,
         VoucherRepository voucherRepository,
+        OrderHistory history,
         OrderRepository orderRepository,
         OrderItemRepository orderItemRepository,
         BookingRepository bookingRepository,
@@ -104,8 +112,10 @@ public class CheckoutService {
         NotificationService notificationService,
         AppProperties appProperties
     ) {
+        this.sales = sales;
         this.userRepository = userRepository;
         this.voucherRepository = voucherRepository;
+        this.history = history;
         this.orderRepository = orderRepository;
         this.orderItemRepository = orderItemRepository;
         this.bookingRepository = bookingRepository;
@@ -124,8 +134,21 @@ public class CheckoutService {
         this.appProperties = appProperties;
     }
 
+    private String voucherRestriction(Voucher voucher, UUID customer, boolean otherDiscount) {
+        if (!voucher.isStackable() && otherDiscount) return "Mã này không dùng chung với Flash Sale, combo hoặc giảm giá mua kèm.";
+        if (!voucher.isNewCustomerOnly() && voucher.getPerCustomer() == null) return null;
+        if (customer == null) return "Vui lòng đăng nhập để kiểm tra điều kiện của mã.";
+        if (voucher.isNewCustomerOnly() && orderRepository.activeOrderCount(customer) > 0) {
+            return "Mã chỉ áp dụng cho đơn đầu tiên. Đơn đang chờ thanh toán cũng được tính.";
+        }
+        if (voucher.getPerCustomer() != null && orderRepository.voucherUses(customer, voucher.getId()) >= voucher.getPerCustomer()) {
+            return "Bạn đã dùng hết lượt của mã giảm giá này.";
+        }
+        return null;
+    }
+
     @Transactional(readOnly = true)
-    public VoucherValidationResult validateVoucher(VoucherValidateRequest req) {
+    public VoucherValidationResult validateVoucher(VoucherValidateRequest req, UUID customer) {
         String normalized = req.code().trim().toUpperCase(Locale.ROOT);
         Voucher voucher = voucherRepository.findByCodeIgnoreCase(normalized).orElse(null);
         if (voucher == null) {
@@ -146,6 +169,8 @@ public class CheckoutService {
                 "Đơn tối thiểu " + voucher.getMinOrderValue().longValue() + "₫ để áp dụng mã " + voucher.getCode() + "."
             );
         }
+        String restriction = voucherRestriction(voucher, customer, Boolean.TRUE.equals(req.hasOtherDiscount()));
+        if (restriction != null) return new VoucherValidationResult(false, normalized, BigDecimal.ZERO, voucher.getDescription(), restriction);
         BigDecimal discount = voucher.calcDiscount(req.subtotal());
         return new VoucherValidationResult(true, voucher.getCode(), discount, voucher.getDescription(), "Áp dụng thành công mã " + voucher.getCode() + "!");
     }
@@ -168,8 +193,15 @@ public class CheckoutService {
         String paymentMethod = (req.paymentMethod() == null || req.paymentMethod().isBlank())
             ? "VNPAY"
             : req.paymentMethod().trim().toUpperCase(Locale.ROOT);
-        if (!"VNPAY".equals(paymentMethod) && !"PAY_AT_STORE".equals(paymentMethod)) {
-            throw new BadRequestException("Phương thức thanh toán không hợp lệ (chỉ hỗ trợ VNPAY hoặc PAY_AT_STORE).");
+        boolean shipping = hasProduct && "HOME_DELIVERY".equals(req.deliveryMethod());
+        if (!"VNPAY".equals(paymentMethod)) {
+            if (shipping && hasBooking) {
+                throw new BadRequestException("Đơn có lịch hẹn và giao tận nơi cần thanh toán qua VNPay.");
+            }
+            if (shipping && "PAY_AT_STORE".equals(paymentMethod)) paymentMethod = "COD";
+            if (!(shipping ? "COD" : "PAY_AT_STORE").equals(paymentMethod)) {
+                throw new BadRequestException("Phương thức thanh toán không phù hợp với hình thức nhận hàng.");
+            }
         }
         if (hasProduct && "HOME_DELIVERY".equals(req.deliveryMethod())
             && (req.shippingAddress() == null || req.shippingAddress().isBlank())) {
@@ -179,8 +211,11 @@ public class CheckoutService {
         if (req.pickupBranchId() != null && !req.pickupBranchId().isBlank()) {
             pickupBranchId = branchService.resolveBranch(req.pickupBranchId()).getId();
         }
-        boolean payAtStore = "PAY_AT_STORE".equals(paymentMethod);
+        boolean payOnReceipt = !"VNPAY".equals(paymentMethod);
 
+        // Serialize first-order eligibility and voucher usage, including a checkout without a code.
+        userRepository.lockForCheckout(principal.getId())
+            .orElseThrow(() -> new BadRequestException("Không tìm thấy khách hàng."));
         UUID orderId = UUID.randomUUID();
         String orderCode = generateOrderCode();
 
@@ -255,7 +290,7 @@ public class CheckoutService {
             booking.setPetNameSnapshot(pet.getName());
             booking.setServicePriceSnapshot(srv.getPrice());
             booking.setNotes(bReq.petInfo().notes());
-            booking.setStatus(payAtStore ? "CONFIRMED" : "PENDING_PAYMENT");
+            booking.setStatus(payOnReceipt ? "CONFIRMED" : "PENDING_PAYMENT");
             booking.setQrToken(qrToken);
             booking.setQrSignature(sig);
             bookingsToSave.add(booking);
@@ -273,8 +308,14 @@ public class CheckoutService {
         BigDecimal regularCrossSellProductSubtotal = BigDecimal.ZERO;
         List<OrderItem> itemsToSave = new ArrayList<>();
 
+        Set<UUID> heldSaleProducts = new HashSet<>();
         for (ProductLineRequest pReq : prodReqs) {
             Product product = catalogService.resolveProduct(pReq.productId());
+            var offer = sales.reserve(product, pReq.quantity(), heldSaleProducts);
+            BigDecimal unitPrice = offer == null ? product.getPrice() : offer.salePrice();
+            if (pReq.expectedUnitPrice() != null && unitPrice.compareTo(pReq.expectedUnitPrice()) != 0) {
+                throw new ConflictException("Giá " + product.getName() + " đã thay đổi. Vui lòng cập nhật giỏ hàng.");
+            }
             int deducted = productRepository.deductStockAtomically(product.getId(), pReq.quantity());
             if (deducted == 0) {
                 throw new ConflictException("Sản phẩm \"" + product.getName() + "\" không đủ tồn kho hoặc đã hết suất Flash Sale.");
@@ -283,6 +324,9 @@ public class CheckoutService {
             ComboPackage matchedCombo = null;
             if (pReq.comboId() != null && !pReq.comboId().isBlank()) {
                 ComboPackage combo = catalogService.resolveCombo(pReq.comboId());
+                if (!combo.isActive()) {
+                    throw new ConflictException("Combo đã ngừng áp dụng. Vui lòng cập nhật giỏ hàng.");
+                }
                 if (combo.getProductId().equals(product.getId())) {
                     matchedCombo = combo;
                 }
@@ -293,12 +337,13 @@ public class CheckoutService {
             item.setProductId(product.getId());
             item.setComboId(matchedCombo != null ? matchedCombo.getId() : null);
             item.setProductNameSnapshot(product.getName());
-            item.setUnitPriceSnapshot(product.getPrice());
+            item.setFlashSaleId(offer == null ? null : offer.id());
+            item.setUnitPriceSnapshot(unitPrice);
             item.setQuantity(pReq.quantity());
             item.setIsCrossSell(Boolean.TRUE.equals(pReq.isCrossSell()) || hasBooking);
             itemsToSave.add(item);
 
-            BigDecimal lineSubtotal = product.getPrice().multiply(BigDecimal.valueOf(pReq.quantity()));
+            BigDecimal lineSubtotal = unitPrice.multiply(BigDecimal.valueOf(pReq.quantity()));
             productSubtotal = productSubtotal.add(lineSubtotal);
 
             Deque<BigDecimal> serviceQueue = matchedCombo != null
@@ -307,23 +352,23 @@ public class CheckoutService {
 
             if (matchedCombo != null && serviceQueue != null && !serviceQueue.isEmpty()) {
                 int remainingQty = pReq.quantity();
-                BigDecimal standardUnitCrossSell = product.getPrice()
+                BigDecimal standardUnitCrossSell = unitPrice
                     .multiply(CROSS_SELL_RATE)
                     .setScale(0, RoundingMode.HALF_UP);
 
                 while (remainingQty > 0 && !serviceQueue.isEmpty()) {
                     BigDecimal srvPrice = serviceQueue.pollFirst();
-                    BigDecimal grossSavings = srvPrice.add(product.getPrice()).subtract(matchedCombo.getComboPrice());
+                    BigDecimal grossSavings = srvPrice.add(unitPrice).subtract(matchedCombo.getComboPrice());
                     if (grossSavings.compareTo(standardUnitCrossSell) > 0) {
                         comboSavings = comboSavings.add(grossSavings);
                     } else {
-                        regularCrossSellProductSubtotal = regularCrossSellProductSubtotal.add(product.getPrice());
+                        regularCrossSellProductSubtotal = regularCrossSellProductSubtotal.add(unitPrice);
                     }
                     remainingQty -= 1;
                 }
                 if (remainingQty > 0) {
                     regularCrossSellProductSubtotal = regularCrossSellProductSubtotal.add(
-                        product.getPrice().multiply(BigDecimal.valueOf(remainingQty))
+                        unitPrice.multiply(BigDecimal.valueOf(remainingQty))
                     );
                 }
             } else {
@@ -350,11 +395,13 @@ public class CheckoutService {
         BigDecimal voucherDiscount = BigDecimal.ZERO;
 
         if (req.voucherCode() != null && !req.voucherCode().isBlank()) {
-            Voucher voucher = voucherRepository.findByCodeIgnoreCase(req.voucherCode().trim())
+            Voucher voucher = voucherRepository.lockByCode(req.voucherCode().trim())
                 .orElseThrow(() -> new BadRequestException("Mã giảm giá không tồn tại."));
             if (!voucher.isApplicable(subtotal)) {
                 throw new BadRequestException("Đơn hàng chưa đạt điều kiện áp dụng mã " + voucher.getCode() + ".");
             }
+            String restriction = voucherRestriction(voucher, principal.getId(), !heldSaleProducts.isEmpty() || crossSellDiscount.signum() > 0);
+            if (restriction != null) throw new BadRequestException(restriction);
             int vUpdated = voucherRepository.incrementUsedCountAtomically(voucher.getId());
             if (vUpdated == 0) {
                 throw new ConflictException("Mã giảm giá " + voucher.getCode() + " đã hết lượt sử dụng.");
@@ -398,7 +445,8 @@ public class CheckoutService {
         order.setDeliveryMethod(req.deliveryMethod());
         order.setPaymentMethod(paymentMethod);
         order.setPickupBranchId(pickupBranchId);
-        order.setStatus(payAtStore ? "PROCESSING" : "PENDING_PAYMENT");
+        if (hasProduct) order.setFulfillmentStatus("PENDING");
+        order.setStatus(payOnReceipt ? "PROCESSING" : "PENDING_PAYMENT");
         order.setCustomerName(req.customerName().trim());
         order.setCustomerEmail(req.customerEmail().trim());
         order.setCustomerPhone(req.customerPhone().trim());
@@ -408,6 +456,9 @@ public class CheckoutService {
         order.setVoucherDiscount(voucherDiscount);
         order.setShippingFee(shippingFee);
         order.recalculateTotals();
+        if (req.expectedTotal() != null && req.expectedTotal().compareTo(order.getTotalAmount()) != 0) {
+            throw new ConflictException("Tổng thanh toán đã thay đổi. Vui lòng xem lại giỏ hàng trước khi đặt.");
+        }
         order.setVoucherId(voucherId);
         order.setVoucherCode(appliedVoucherCode);
         order.setUtmSource(utmSource);
@@ -423,7 +474,7 @@ public class CheckoutService {
         );
         order.setExpiresAt(expiresAt);
         order.setCreatedAt(now);
-        if (payAtStore) {
+        if (payOnReceipt) {
             order.setInvoiceSignature(HmacUtil.hmacSha256Hex(
                 appProperties.security().invoiceHmacSecret(),
                 orderId + "|" + orderCode + "|" + order.getTotalAmount() + "|" + now
@@ -433,6 +484,9 @@ public class CheckoutService {
         orderRepository.save(order);
         orderItemRepository.saveAll(itemsToSave);
         bookingRepository.saveAll(bookingsToSave);
+        // The JDBC history insert needs the order to exist in this transaction.
+        orderRepository.flush();
+        history.add(orderId, principal, "Tạo đơn hàng");
 
         String txnRef = orderCode;
         PaymentTransaction txn = new PaymentTransaction();
@@ -440,10 +494,10 @@ public class CheckoutService {
         txn.setTxnRef(txnRef);
         txn.setAmount(order.getTotalAmount());
         txn.setStatus("PENDING");
-        txn.setChecksumVerified(payAtStore);
+        txn.setChecksumVerified(false);
         paymentTransactionRepository.save(txn);
 
-        if (payAtStore) {
+        if (payOnReceipt) {
             for (int i = 0; i < bookingsToSave.size(); i++) {
                 Booking bk = bookingsToSave.get(i);
                 PetService srv = bookingServices.get(i);
@@ -463,7 +517,7 @@ public class CheckoutService {
                 principal.getId(),
                 hasBooking ? "BOOKING" : "ORDER",
                 "info",
-                "Đã tiếp nhận đơn #" + orderCode + " (Thanh toán tại quầy / COD)",
+                "Đã tiếp nhận đơn #" + orderCode + ("COD".equals(paymentMethod) ? " (COD)" : " (Trả tại quầy)"),
                 hasBooking
                     ? "Lịch hẹn và mã QR check-in đã được giữ chỗ thành công. Vui lòng thanh toán khi đến chi nhánh."
                     : "Đơn hàng của bạn đang được xử lý và sẽ thu tiền khi giao hoặc nhận tại chi nhánh.",
@@ -479,10 +533,10 @@ public class CheckoutService {
                 : appProperties.feBaseUrl().replaceAll("/+$", "") + "/payment/vnpay-return";
             String returnSig = HmacUtil.hmacSha256Hex(
                 appProperties.security().invoiceHmacSecret(),
-                "PAY_AT_STORE:" + orderId + ":" + orderCode
+                paymentMethod + ":" + orderId + ":" + orderCode
             );
             String returnUrl = returnBase + "?vnp_ResponseCode=00&vnp_TxnRef="
-                + orderCode + "&orderId=" + orderId + "&method=PAY_AT_STORE&sig=" + returnSig;
+                + orderCode + "&orderId=" + orderId + "&method=" + paymentMethod + "&sig=" + returnSig;
             return new CheckoutResponse(orderId.toString(), orderCode, order.getTotalAmount(), returnUrl, expiresAt);
         }
 

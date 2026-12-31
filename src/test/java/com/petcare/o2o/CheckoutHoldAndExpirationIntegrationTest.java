@@ -2,6 +2,7 @@ package com.petcare.o2o;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -57,6 +58,9 @@ import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilde
 @AutoConfigureMockMvc
 @ActiveProfiles("test")
 class CheckoutHoldAndExpirationIntegrationTest {
+
+    @Autowired
+    private com.petcare.o2o.module.catalog.FlashSaleService sales;
 
     @Autowired
     private MockMvc mockMvc;
@@ -144,7 +148,7 @@ class CheckoutHoldAndExpirationIntegrationTest {
         Branch branch = branchRepository.findByCode("br_q1").orElseThrow();
         Product beforeProd = productRepository.findByCode("prod_04").orElseThrow();
         int initialStock = beforeProd.getStockQty();
-        int initialFlashSold = beforeProd.getFlashSaleSold();
+        int initialFlashSold = sales.active().get(beforeProd.getId()).sold();
         Voucher beforeVoucher = voucherRepository.findByCodeIgnoreCase("COMBO50K").orElseThrow();
         int initialVoucherUsed = beforeVoucher.getUsedCount();
 
@@ -211,7 +215,7 @@ class CheckoutHoldAndExpirationIntegrationTest {
 
         Product heldProd = productRepository.findById(beforeProd.getId()).orElseThrow();
         assertThat(heldProd.getStockQty()).isEqualTo(initialStock - 2);
-        assertThat(heldProd.getFlashSaleSold()).isEqualTo(initialFlashSold + 2);
+        assertThat(sales.active().get(heldProd.getId()).sold()).isEqualTo(initialFlashSold + 2);
 
         Voucher heldVoucher = voucherRepository.findByCodeIgnoreCase("COMBO50K").orElseThrow();
         assertThat(heldVoucher.getUsedCount()).isEqualTo(initialVoucherUsed + 1);
@@ -231,7 +235,7 @@ class CheckoutHoldAndExpirationIntegrationTest {
         assertThat(slotRepository.findById(heldSlot.getId()).orElseThrow().getBookedCount()).isEqualTo(0);
         Product restoredProd = productRepository.findById(beforeProd.getId()).orElseThrow();
         assertThat(restoredProd.getStockQty()).isEqualTo(initialStock);
-        assertThat(restoredProd.getFlashSaleSold()).isEqualTo(initialFlashSold);
+        assertThat(sales.active().get(restoredProd.getId()).sold()).isEqualTo(initialFlashSold);
         assertThat(voucherRepository.findByCodeIgnoreCase("COMBO50K").orElseThrow().getUsedCount())
             .isEqualTo(initialVoucherUsed);
 
@@ -249,7 +253,7 @@ class CheckoutHoldAndExpirationIntegrationTest {
     }
 
     @Test
-    void vnpayChecksumFailedPaymentAndHappyPathCheckinPdfQrAndReview() throws Exception {
+    void vnpayChecksumFailedPaymentAndHappyPathCheckinPdfQrAndReview(@Autowired org.springframework.jdbc.core.JdbcTemplate db) throws Exception {
         String customerToken = login("minhanh@petcare.vn");
         String staffToken = login("staff@petcare.vn");
         LocalDate dateFail = LocalDate.now().plusDays(4);
@@ -305,7 +309,16 @@ class CheckoutHoldAndExpirationIntegrationTest {
         assertThat(orderRepository.findById(failOrderId).orElseThrow().getStatus()).isEqualTo("FAILED");
         assertThat(productRepository.findById(initProd.getId()).orElseThrow().getStockQty()).isEqualTo(initialStock);
 
-        // 2. Order B happy path: pay via IPN -> duplicate IPN -> check-in -> tamper reject -> PDF -> QR PNG -> Review
+        String source = "campaign-" + UUID.randomUUID();
+        String sessionId = "sess-" + UUID.randomUUID();
+        mockMvc.perform(post("/api/events/batch").contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                    {"events":[{"eventId":"%s","eventName":"page_view","timestamp":"%s",
+                      "sessionId":"%s","utmSource":"%s","pagePath":"/chien-dich/combo-spa-tiet-kiem"}]}
+                    """.formatted(UUID.randomUUID(), java.time.Instant.now(), sessionId, source)))
+            .andExpect(status().is2xxSuccessful());
+
+        // Order B keeps attribution through a declined amount and a successful payment.
         MvcResult paidCheckout = mockMvc.perform(post("/api/orders/checkout")
                 .header("Authorization", "Bearer " + customerToken)
                 .contentType(MediaType.APPLICATION_JSON)
@@ -315,6 +328,7 @@ class CheckoutHoldAndExpirationIntegrationTest {
                       "customerEmail": "minhanh@petcare.vn",
                       "customerPhone": "0909123456",
                       "deliveryMethod": "PICKUP_AT_BRANCH",
+                      "attribution": {"sessionId": "%s", "utmSource": "%s"},
                       "productItems": [{"productId": "prod_07", "quantity": 1}],
                       "bookingItems": [
                         {
@@ -327,7 +341,7 @@ class CheckoutHoldAndExpirationIntegrationTest {
                         }
                       ]
                     }
-                    """.formatted(datePaid)))
+                    """.formatted(sessionId, source, datePaid)))
             .andExpect(status().isCreated())
             .andReturn();
 
@@ -335,6 +349,19 @@ class CheckoutHoldAndExpirationIntegrationTest {
         UUID paidOrderId = UUID.fromString(paidJson.get("orderId").asText());
         String paidOrderCode = paidJson.get("orderCode").asText();
         long paidTotal = paidJson.get("totalAmount").asLong();
+
+        String admin = login("admin@petcare.vn");
+        String statusUrl = "/api/admin/orders/" + paidOrderId + "/status";
+        for (String next : List.of("PAID", "PROCESSING", "COMPLETED")) {
+            mockMvc.perform(patch(statusUrl).header("Authorization", "Bearer " + admin)
+                    .contentType(MediaType.APPLICATION_JSON).content("{\"status\":\"" + next + "\"}"))
+                .andExpect(status().isConflict());
+        }
+        Map<String, String> wrongAmount = buildSignedVnpayParams(paidOrderCode, paidTotal + 1, "00", "14002222");
+        mockMvc.perform(getWithParams("/api/payments/vnpay/ipn", wrongAmount))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.RspCode").value("04"));
+        assertThat(orderRepository.findById(paidOrderId).orElseThrow().getStatus()).isEqualTo("PENDING_PAYMENT");
 
         Map<String, String> okParams = buildSignedVnpayParams(paidOrderCode, paidTotal, "00", "14002222");
         mockMvc.perform(getWithParams("/api/payments/vnpay/ipn", okParams))
@@ -348,8 +375,34 @@ class CheckoutHoldAndExpirationIntegrationTest {
 
         Order paidOrder = orderRepository.findById(paidOrderId).orElseThrow();
         assertThat(paidOrder.getStatus()).isEqualTo("PAID");
+        assertThat(paidOrder.getSessionId()).isEqualTo(sessionId);
+        assertThat(paidOrder.getUtmSource()).isEqualTo(source);
         assertThat(paidOrder.getInvoiceSignature()).isNotBlank();
 
+        assertThat(db.queryForObject("select count(*) from tracking_events where event_name='purchase' and order_id=?",
+            Integer.class, paidOrderId.toString())).isEqualTo(1);
+        MvcResult overview = mockMvc.perform(get("/api/admin/analytics/overview")
+                .header("Authorization", "Bearer " + admin)
+                .queryParam("periodType", "month")
+                .queryParam("anchorDate", LocalDate.now(java.time.ZoneId.of("Asia/Ho_Chi_Minh")).toString())
+                .queryParam("utmSource", source))
+            .andExpect(status().isOk())
+            .andReturn();
+        JsonNode channels = objectMapper.readTree(overview.getResponse().getContentAsString()).get("utmAttribution");
+        assertThat(channels).filteredOn(row -> source.equals(row.path("utmSource").asText()))
+            .singleElement().satisfies(row -> {
+                assertThat(row.path("orders").asInt()).isEqualTo(1);
+                assertThat(row.path("revenue").decimalValue()).isEqualByComparingTo(BigDecimal.valueOf(paidTotal));
+                assertThat(row.path("convertedSessions").asInt()).isEqualTo(1);
+            });
+        mockMvc.perform(patch(statusUrl).header("Authorization", "Bearer " + admin)
+                .contentType(MediaType.APPLICATION_JSON).content("{\"status\":\"PROCESSING\"}"))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.revenueRecognized").value(true));
+        mockMvc.perform(patch("/api/orders/" + paidOrderId + "/cancel")
+                .header("Authorization", "Bearer " + customerToken)).andExpect(status().isConflict());
+        mockMvc.perform(patch(statusUrl).header("Authorization", "Bearer " + admin)
+                .contentType(MediaType.APPLICATION_JSON).content("{\"status\":\"CANCELLED\"}"))
+            .andExpect(status().isConflict());
         Booking booking = bookingRepository.findByOrderId(paidOrderId).get(0);
         assertThat(booking.getStatus()).isEqualTo("CONFIRMED");
         assertThat(careReminderRepository.existsByBookingId(booking.getId())).isTrue();
@@ -438,6 +491,18 @@ class CheckoutHoldAndExpirationIntegrationTest {
             .andExpect(status().isBadRequest());
         assertThat(auditLogRepository.count()).isGreaterThan(auditBefore);
 
+        // Payment alone does not unlock a product review, even in an active mixed order.
+        mockMvc.perform(post("/api/reviews").header("Authorization", "Bearer " + customerToken)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                    {"targetType":"PRODUCT","targetId":"prod_07","orderId":"%s","rating":5,"comment":"Chưa giao hàng"}
+                    """.formatted(paidOrderId)))
+            .andExpect(status().isForbidden());
+        for (String next : List.of("READY", "DELIVERED")) {
+            mockMvc.perform(patch(statusUrl).header("Authorization", "Bearer " + admin)
+                    .contentType(MediaType.APPLICATION_JSON).content("{\"status\":\"" + next + "\"}"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("PROCESSING"));
+        }
         // Verified purchase review updates product rating & count
         int reviewsBefore = productRepository.findById(initProd.getId()).orElseThrow().getReviewCount();
         mockMvc.perform(post("/api/reviews")

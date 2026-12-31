@@ -47,6 +47,20 @@ public class Voucher {
     @Column(name = "expires_at")
     private LocalDateTime expiresAt;
 
+    @Column(name = "new_customer_only", nullable = false)
+    private boolean newCustomerOnly;
+    @Column(name = "per_customer")
+    private Integer perCustomer;
+    @Column(nullable = false)
+    private boolean stackable = true;
+
+    public boolean isNewCustomerOnly() { return newCustomerOnly; }
+    public Integer getPerCustomer() { return perCustomer; }
+    public boolean isStackable() { return stackable; }
+    public void setNewCustomerOnly(boolean value) { newCustomerOnly = value; }
+    public void setPerCustomer(Integer value) { perCustomer = value; }
+    public void setStackable(boolean value) { stackable = value; }
+
     @PrePersist
     void prePersist() {
         if (id == null) id = UUID.randomUUID();

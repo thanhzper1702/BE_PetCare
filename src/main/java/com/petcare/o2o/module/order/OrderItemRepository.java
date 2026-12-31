@@ -9,5 +9,7 @@ public interface OrderItemRepository extends JpaRepository<OrderItem, UUID> {
 
     List<OrderItem> findByOrderIdIn(List<UUID> orderIds);
 
+    boolean existsByComboId(UUID comboId);
+
     boolean existsByProductId(UUID productId);
 }

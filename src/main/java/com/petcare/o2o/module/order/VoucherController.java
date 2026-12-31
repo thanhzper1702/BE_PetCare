@@ -4,6 +4,8 @@ import com.petcare.o2o.module.order.OrderDtos.VoucherRuleDto;
 import com.petcare.o2o.module.order.OrderDtos.VoucherValidateRequest;
 import com.petcare.o2o.module.order.OrderDtos.VoucherValidationResult;
 import jakarta.validation.Valid;
+import com.petcare.o2o.common.security.UserPrincipal;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import java.time.LocalDateTime;
 import java.util.Comparator;
 import java.util.List;
@@ -37,7 +39,7 @@ public class VoucherController {
     }
 
     @PostMapping("/validate")
-    public VoucherValidationResult validate(@Valid @RequestBody VoucherValidateRequest request) {
-        return checkoutService.validateVoucher(request);
+    public VoucherValidationResult validate(@AuthenticationPrincipal UserPrincipal actor, @Valid @RequestBody VoucherValidateRequest request) {
+        return checkoutService.validateVoucher(request, actor == null ? null : actor.getId());
     }
 }
