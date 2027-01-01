@@ -40,6 +40,6 @@ public class MediaController {
         @RequestBody PresignUploadRequest request,
         @AuthenticationPrincipal UserPrincipal principal
     ) {
-        return r2StorageService.createUserMediaPresignedUpload(request, principal.getRole());
+        return r2StorageService.createUserMediaPresignedUpload(request, principal.getRole(), principal.getId());
     }
 }

@@ -49,6 +49,7 @@ public final class CatalogDtos {
         BigDecimal listPrice,
         java.util.UUID flashSaleId,
         java.time.OffsetDateTime flashSaleEndsAt,
+        java.time.OffsetDateTime createdAt,
         List<ReviewItemDto> reviews
     ) {
         public static ProductDto from(Product p, List<ReviewItemDto> reviews, FlashSaleService.Campaign sale) {
@@ -76,6 +77,7 @@ public final class CatalogDtos {
                 p.getPrice(), p.getOriginalPrice(),
                 sale == null ? null : sale.id(),
                 sale == null ? null : sale.endsAt(),
+                p.getCreatedAt(),
                 reviews
             );
         }

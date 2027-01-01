@@ -33,6 +33,7 @@ public class JwtTokenProvider {
             .claim("role", user.getRole())
             .claim("referralCode", user.getReferralCode())
             .claim("branchId", user.getBranchId() != null ? user.getBranchId().toString() : null)
+            .claim("tv", user.getTokenVersion())
             .issuedAt(now)
             .expiration(expiry)
             .signWith(secretKey)
@@ -48,6 +49,8 @@ public class JwtTokenProvider {
 
         String branchStr = claims.get("branchId", String.class);
         UUID branchId = branchStr != null && !branchStr.isBlank() ? UUID.fromString(branchStr) : null;
+        Number tvNum = claims.get("tv", Number.class);
+        int tokenVersion = tvNum != null ? tvNum.intValue() : 0;
 
         return new UserPrincipal(
             UUID.fromString(claims.getSubject()),
@@ -57,7 +60,8 @@ public class JwtTokenProvider {
             "",
             claims.get("role", String.class),
             claims.get("referralCode", String.class),
-            branchId
+            branchId,
+            tokenVersion
         );
     }
 }

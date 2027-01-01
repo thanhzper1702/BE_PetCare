@@ -10,7 +10,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
-import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 @Component
 public class AbandonedOrderReminderJob {
@@ -21,34 +21,42 @@ public class AbandonedOrderReminderJob {
     private final OrderItemRepository orderItemRepository;
     private final BookingRepository bookingRepository;
     private final EmailService emailService;
+    private final TransactionTemplate transactionTemplate;
 
     public AbandonedOrderReminderJob(
         OrderRepository orderRepository,
         OrderItemRepository orderItemRepository,
         BookingRepository bookingRepository,
-        EmailService emailService
+        EmailService emailService,
+        TransactionTemplate transactionTemplate
     ) {
         this.orderRepository = orderRepository;
         this.orderItemRepository = orderItemRepository;
         this.bookingRepository = bookingRepository;
         this.emailService = emailService;
+        this.transactionTemplate = transactionTemplate;
     }
 
     @Scheduled(fixedDelay = 60000)
-    @Transactional
     public void sendAbandonedOrderReminders() {
         LocalDateTime cutoff = LocalDateTime.now().minusMinutes(5);
         List<Order> candidates = orderRepository.abandonedCandidates(cutoff.minusDays(1), cutoff);
         for (Order order : candidates) {
             int itemCount = orderItemRepository.findByOrderId(order.getId()).size()
                 + bookingRepository.findByOrderId(order.getId()).size();
-            if (!emailService.sendAbandonedOrderEmail(order, itemCount)) {
-                order.recordAbandonedEmailFailure();
-                continue;
-            }
-            order.setAbandonedEmailSentAt(LocalDateTime.now());
-            orderRepository.save(order);
-            log.info("Queued abandoned cart reminder for order {}", order.getOrderCode());
+            // Send HTTP email strictly outside DB transaction so Brevo latency never pins a Hikari connection
+            boolean sent = emailService.sendAbandonedOrderEmail(order, itemCount);
+            transactionTemplate.executeWithoutResult(status -> {
+                Order managed = orderRepository.findById(order.getId()).orElse(null);
+                if (managed == null || managed.getAbandonedEmailSentAt() != null) return;
+                if (!sent) {
+                    managed.recordAbandonedEmailFailure();
+                } else {
+                    managed.setAbandonedEmailSentAt(LocalDateTime.now());
+                    log.info("Queued abandoned cart reminder for order {}", managed.getOrderCode());
+                }
+                orderRepository.save(managed);
+            });
         }
     }
 }

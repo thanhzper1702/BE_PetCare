@@ -109,8 +109,10 @@ public class ReviewService {
             List<MediaAttachmentDto> verifiedMedia = r2StorageService.validateAndVerifyUserMediaAttachments(
                 request.media(),
                 "reviews",
-                MAX_REVIEW_MEDIA_FILES
+                MAX_REVIEW_MEDIA_FILES,
+                userId
             );
+            assertMediaNotOwnedByAnotherUser(userId, verifiedMedia);
 
             Review review = new Review();
             review.setUserId(userId);
@@ -121,7 +123,7 @@ public class ReviewService {
             review.setComment(trimmedComment);
             review.setVerifiedPurchase(true);
             review.setMediaJson(mediaAttachmentCodec.toJson(verifiedMedia));
-            Review saved = reviewRepository.saveAndFlush(review);
+            Review saved = saveReviewOrConflict(review);
 
             recalculateProductRating(product.getId());
             return toDto(saved, author.getFullName());
@@ -131,8 +133,10 @@ public class ReviewService {
             List<MediaAttachmentDto> verifiedMedia = r2StorageService.validateAndVerifyUserMediaAttachments(
                 request.media(),
                 "reviews",
-                MAX_REVIEW_MEDIA_FILES
+                MAX_REVIEW_MEDIA_FILES,
+                userId
             );
+            assertMediaNotOwnedByAnotherUser(userId, verifiedMedia);
 
             Review review = new Review();
             review.setUserId(userId);
@@ -143,7 +147,7 @@ public class ReviewService {
             review.setComment(trimmedComment);
             review.setVerifiedPurchase(true);
             review.setMediaJson(mediaAttachmentCodec.toJson(verifiedMedia));
-            Review saved = reviewRepository.saveAndFlush(review);
+            Review saved = saveReviewOrConflict(review);
 
             recalculateServiceRating(service.getId());
             return toDto(saved, author.getFullName());
@@ -170,8 +174,10 @@ public class ReviewService {
             List<MediaAttachmentDto> verifiedMedia = r2StorageService.validateAndVerifyUserMediaAttachments(
                 request.media(),
                 "reviews",
-                MAX_REVIEW_MEDIA_FILES
+                MAX_REVIEW_MEDIA_FILES,
+                userId
             );
+            assertMediaNotOwnedByAnotherUser(userId, verifiedMedia);
             Set<String> keptKeys = verifiedMedia.stream()
                 .map(MediaAttachmentDto::objectKey)
                 .collect(Collectors.toSet());
@@ -186,7 +192,10 @@ public class ReviewService {
         Review saved = reviewRepository.saveAndFlush(review);
 
         for (MediaAttachmentDto removed : removedMedia) {
-            r2StorageService.deleteObjectQuietly(removed.objectKey());
+            if (removed.objectKey() != null
+                && !reviewRepository.existsMediaKeyInOtherReview(saved.getId(), removed.objectKey())) {
+                r2StorageService.deleteObjectAfterCommitQuietly(removed.objectKey());
+            }
         }
 
         if ("PRODUCT".equals(review.getTargetType()) && review.getProductId() != null) {
@@ -217,13 +226,33 @@ public class ReviewService {
         reviewRepository.flush();
 
         for (MediaAttachmentDto media : mediaToDelete) {
-            r2StorageService.deleteObjectQuietly(media.objectKey());
+            if (media.objectKey() != null
+                && !reviewRepository.existsMediaKeyInOtherReview(reviewId, media.objectKey())) {
+                r2StorageService.deleteObjectAfterCommitQuietly(media.objectKey());
+            }
         }
 
         if ("PRODUCT".equals(targetType) && productId != null) {
             recalculateProductRating(productId);
         } else if ("SERVICE".equals(targetType) && serviceId != null) {
             recalculateServiceRating(serviceId);
+        }
+    }
+
+    private void assertMediaNotOwnedByAnotherUser(UUID userId, List<MediaAttachmentDto> mediaList) {
+        for (MediaAttachmentDto media : mediaList) {
+            if (media.objectKey() != null
+                && reviewRepository.existsMediaKeyOwnedByAnotherUser(userId, media.objectKey())) {
+                throw new ForbiddenException("Không thể đính kèm tệp media thuộc đánh giá của người dùng khác.");
+            }
+        }
+    }
+
+    private Review saveReviewOrConflict(Review review) {
+        try {
+            return reviewRepository.saveAndFlush(review);
+        } catch (org.springframework.dao.DataIntegrityViolationException ex) {
+            throw new ConflictException("Bạn đã đánh giá mục này trong đơn hàng trước đó.");
         }
     }
 

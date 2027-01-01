@@ -3,6 +3,7 @@ package com.petcare.o2o.module.media;
 import com.petcare.o2o.common.exception.ApiException;
 import com.petcare.o2o.common.exception.BadRequestException;
 import com.petcare.o2o.common.exception.ForbiddenException;
+import com.petcare.o2o.common.exception.TooManyRequestsException;
 import com.petcare.o2o.config.AppProperties;
 import com.petcare.o2o.module.media.MediaDtos.MediaAttachmentDto;
 import com.petcare.o2o.module.media.MediaDtos.MediaAttachmentInput;
@@ -15,18 +16,24 @@ import java.text.Normalizer;
 import java.time.Duration;
 import java.time.LocalDate;
 import java.time.ZoneId;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Deque;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.core.checksums.RequestChecksumCalculation;
@@ -121,7 +128,15 @@ public class R2StorageService {
         "^/images/[a-zA-Z0-9/_.-]{1,300}$"
     );
 
+    private static final Pattern OWNER_SCOPED_USER_MEDIA_KEY = Pattern.compile(
+        "^(?:chat|reviews)/([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})/.+$"
+    );
+
+    private static final int USER_PRESIGN_MAX_PER_WINDOW = 25;
+    private static final long USER_PRESIGN_WINDOW_MS = 10L * 60L * 1000L;
+
     private final AppProperties appProperties;
+    private final ConcurrentHashMap<UUID, Deque<Long>> userPresignHistory = new ConcurrentHashMap<>();
     private volatile S3Client s3Client;
     private volatile S3Presigner s3Presigner;
 
@@ -169,8 +184,19 @@ public class R2StorageService {
     }
 
     public PresignUploadResponse createUserMediaPresignedUpload(PresignUploadRequest req, String actorRole) {
+        return createUserMediaPresignedUpload(req, actorRole, null);
+    }
+
+    public PresignUploadResponse createUserMediaPresignedUpload(
+        PresignUploadRequest req,
+        String actorRole,
+        UUID ownerUserId
+    ) {
         if (req == null) {
             throw new BadRequestException("Thiếu thông tin tệp cần tải lên.");
+        }
+        if (ownerUserId != null) {
+            enforceUserPresignRateLimit(ownerUserId);
         }
         if (!isConfigured()) {
             throw new ApiException(
@@ -229,14 +255,24 @@ public class R2StorageService {
         String safeStem = sanitizeStem(rawStem);
         LocalDate today = LocalDate.now(VN_ZONE);
         String shortUuid = UUID.randomUUID().toString().replace("-", "").substring(0, 12);
-        String objectKey = "%s/%04d/%02d/%s-%s.%s".formatted(
-            folder,
-            today.getYear(),
-            today.getMonthValue(),
-            shortUuid,
-            safeStem,
-            ext
-        );
+        String objectKey = ownerUserId != null
+            ? "%s/%s/%04d/%02d/%s-%s.%s".formatted(
+                folder,
+                ownerUserId,
+                today.getYear(),
+                today.getMonthValue(),
+                shortUuid,
+                safeStem,
+                ext
+            )
+            : "%s/%04d/%02d/%s-%s.%s".formatted(
+                folder,
+                today.getYear(),
+                today.getMonthValue(),
+                shortUuid,
+                safeStem,
+                ext
+            );
 
         long expirationSeconds = resolvePresignExpirationSeconds();
         try {
@@ -244,6 +280,7 @@ public class R2StorageService {
                 .bucket(resolveBucketName())
                 .key(objectKey)
                 .contentType(mimeType)
+                .contentLength(req.fileSize())
                 .build();
 
             PutObjectPresignRequest presignRequest = PutObjectPresignRequest.builder()
@@ -273,6 +310,15 @@ public class R2StorageService {
         List<MediaAttachmentInput> inputs,
         String expectedFolder,
         int maxCount
+    ) {
+        return validateAndVerifyUserMediaAttachments(inputs, expectedFolder, maxCount, null);
+    }
+
+    public List<MediaAttachmentDto> validateAndVerifyUserMediaAttachments(
+        List<MediaAttachmentInput> inputs,
+        String expectedFolder,
+        int maxCount,
+        UUID expectedOwnerUserId
     ) {
         if (inputs == null || inputs.isEmpty()) {
             return List.of();
@@ -315,6 +361,12 @@ public class R2StorageService {
             }
             if (!candidate.startsWith(expectedFolder + "/")) {
                 throw new BadRequestException("Object Key tệp phải nằm trong thư mục '" + expectedFolder + "/'.");
+            }
+            if (expectedOwnerUserId != null) {
+                Matcher ownerMatcher = OWNER_SCOPED_USER_MEDIA_KEY.matcher(candidate);
+                if (ownerMatcher.matches() && !expectedOwnerUserId.toString().equalsIgnoreCase(ownerMatcher.group(1))) {
+                    throw new ForbiddenException("Bạn không có quyền sử dụng tệp đính kèm thuộc tài khoản khác.");
+                }
             }
             if (input.fileSize() != null && (input.fileSize() <= 0 || input.fileSize() > USER_MEDIA_MAX_FILE_SIZE_BYTES)) {
                 throw new BadRequestException("Dung lượng mỗi ảnh/video tối đa 10MB.");
@@ -476,6 +528,7 @@ public class R2StorageService {
                 .bucket(resolveBucketName())
                 .key(objectKey)
                 .contentType(mimeType)
+                .contentLength(req.fileSize())
                 .build();
 
             PutObjectPresignRequest presignRequest = PutObjectPresignRequest.builder()
@@ -498,6 +551,39 @@ public class R2StorageService {
         } catch (SdkException ex) {
             log.error("[R2] Không thể tạo Presigned URL cho key {}: {}", objectKey, ex.getMessage());
             throw new ApiException(HttpStatus.BAD_GATEWAY, "Không thể tạo Presigned URL Cloudflare R2: " + ex.getMessage());
+        }
+    }
+
+    public void deleteObjectAfterCommitQuietly(String objectKey) {
+        if (objectKey == null || objectKey.isBlank()) {
+            return;
+        }
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    deleteObjectQuietly(objectKey);
+                }
+            });
+        } else {
+            deleteObjectQuietly(objectKey);
+        }
+    }
+
+    private void enforceUserPresignRateLimit(UUID userId) {
+        long now = System.currentTimeMillis();
+        long cutoff = now - USER_PRESIGN_WINDOW_MS;
+        Deque<Long> deque = userPresignHistory.computeIfAbsent(userId, ignored -> new ArrayDeque<>());
+        synchronized (deque) {
+            while (!deque.isEmpty() && deque.peekFirst() < cutoff) {
+                deque.pollFirst();
+            }
+            if (deque.size() >= USER_PRESIGN_MAX_PER_WINDOW) {
+                throw new TooManyRequestsException(
+                    "Bạn đã yêu cầu tải tệp quá nhiều lần trong 10 phút qua. Vui lòng thử lại sau ít phút."
+                );
+            }
+            deque.addLast(now);
         }
     }
 

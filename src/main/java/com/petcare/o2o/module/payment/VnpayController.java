@@ -83,6 +83,19 @@ public class VnpayController {
             return ipnResponse("97", "Invalid Checksum");
         }
 
+        if (!isValidTmnCode(params)) {
+            securityAuditService.record(
+                null,
+                "VNPAY_IPN_TMNCODE",
+                ip,
+                ua,
+                "FAILED",
+                true,
+                "Invalid VNPay IPN vnp_TmnCode=" + params.get("vnp_TmnCode")
+            );
+            return ipnResponse("97", "Invalid TmnCode");
+        }
+
         String txnRef = params.get("vnp_TxnRef");
         if (txnRef == null || txnRef.isBlank()) {
             return ipnResponse("01", "Order not Found");
@@ -110,15 +123,7 @@ public class VnpayController {
 
         if (!"PENDING_PAYMENT".equals(order.getStatus())) {
             if ("CANCELLED".equals(order.getStatus()) && isSuccessCode(vnpResponseCode, vnpTxnStatus)) {
-                securityAuditService.record(
-                    order.getUserId(),
-                    "VNPAY_LATE_CONFLICT",
-                    ip,
-                    ua,
-                    "CONFLICT",
-                    true,
-                    "Late VNPay IPN after 5m expiry for order " + order.getOrderCode()
-                );
+                recordLatePaymentRefundPending(order, txn, vnpTxnNo, vnpResponseCode, rawQuery, ip, ua, "IPN");
             }
             return ipnResponse("02", "Order already confirmed");
         }
@@ -160,7 +165,7 @@ public class VnpayController {
                 throw new BadRequestException("Thiếu mã đơn hàng vnp_TxnRef");
             }
             Order order = orderRepository.findByOrderCode(txnRef.trim()).orElse(null);
-            if (order == null || !method.equals(order.getPaymentMethod())) {
+            if (order == null || (!method.equals(order.getPaymentMethod()) && !method.equals(order.effectivePaymentMethod()))) {
                 throw new ForbiddenException("Không có quyền xem thông tin đơn hàng này hoặc chữ ký xác nhận không hợp lệ.");
             }
             String providedSig = params.get("sig");
@@ -216,6 +221,19 @@ public class VnpayController {
                 "Invalid VNPay return signature for txnRef=" + params.get("vnp_TxnRef")
             );
             throw new BadRequestException("Chữ ký phản hồi VNPay không hợp lệ (Invalid Checksum)");
+        }
+
+        if (!isValidTmnCode(params)) {
+            securityAuditService.record(
+                null,
+                "VNPAY_RETURN_TMNCODE",
+                ip,
+                ua,
+                "FAILED",
+                true,
+                "Invalid VNPay return vnp_TmnCode=" + params.get("vnp_TmnCode")
+            );
+            throw new BadRequestException("Mã định danh đơn vị chấp nhận thanh toán (vnp_TmnCode) không hợp lệ.");
         }
 
         String txnRef = params.get("vnp_TxnRef");
@@ -274,23 +292,16 @@ public class VnpayController {
         }
 
         if ("CANCELLED".equals(order.getStatus()) && isSuccessCode(vnpResponseCode, vnpTxnStatus)) {
-            securityAuditService.record(
-                order.getUserId(),
-                "VNPAY_LATE_CONFLICT",
-                ip,
-                ua,
-                "CONFLICT",
-                true,
-                "Late VNPay return after 5m expiry for order " + order.getOrderCode()
-            );
+            recordLatePaymentRefundPending(order, txn, vnpTxnNo, vnpResponseCode, rawQuery, ip, ua, "RETURN");
+            Order refreshed = orderRepository.findById(order.getId()).orElse(order);
             return ResponseEntity.status(HttpStatus.CONFLICT).body(new VnpayReturnResponse(
                 false,
-                order.getOrderCode(),
-                order.getStatus(),
+                refreshed.getOrderCode(),
+                refreshed.getStatus(),
                 vnpResponseCode,
                 true,
-                "Đơn hàng đã hết hạn giữ chỗ 5 phút và tự động hủy trước khi thanh toán hoàn tất.",
-                orderDto
+                "Đơn hàng đã hết hạn giữ chỗ 5 phút và tự động hủy trước khi thanh toán hoàn tất. Yêu cầu hoàn tiền đã được ghi nhận.",
+                orderMapperService.toOrderRecordDto(refreshed)
             ));
         }
 
@@ -303,6 +314,50 @@ public class VnpayController {
             "Giao dịch thanh toán không thành công hoặc đã bị hủy",
             orderDto
         ));
+    }
+
+    private boolean isValidTmnCode(Map<String, String> params) {
+        String configured = appProperties.vnpay() != null ? appProperties.vnpay().tmnCode() : null;
+        if (configured == null || configured.isBlank()) {
+            return true;
+        }
+        String received = params.get("vnp_TmnCode");
+        return received != null && configured.trim().equals(received.trim());
+    }
+
+    private void recordLatePaymentRefundPending(
+        Order order,
+        PaymentTransaction txn,
+        String vnpTxnNo,
+        String vnpResponseCode,
+        String rawQuery,
+        String ip,
+        String ua,
+        String source
+    ) {
+        if (vnpTxnNo != null && !vnpTxnNo.isBlank()) {
+            txn.setVnpTransactionNo(vnpTxnNo);
+        }
+        txn.setVnpResponseCode(vnpResponseCode);
+        txn.setRawCallbackQuery(rawQuery);
+        txn.setChecksumVerified(true);
+        paymentTransactionRepository.save(txn);
+
+        if (order.getRefundStatus() == null || order.getRefundStatus().isBlank()) {
+            order.setRefundStatus("PENDING");
+            orderRepository.save(order);
+        }
+
+        securityAuditService.record(
+            order.getUserId(),
+            "VNPAY_LATE_CONFLICT",
+            ip,
+            ua,
+            "CONFLICT",
+            true,
+            "Late VNPay " + source + " after 5m expiry for order " + order.getOrderCode()
+                + " (vnp_TransactionNo=" + vnpTxnNo + ", refundStatus=PENDING)"
+        );
     }
 
     private boolean isSuccessCode(String vnpResponseCode, String vnpTxnStatus) {

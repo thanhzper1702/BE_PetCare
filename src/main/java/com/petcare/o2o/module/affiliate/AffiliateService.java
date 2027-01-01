@@ -19,8 +19,7 @@ import org.springframework.transaction.annotation.Transactional;
 public class AffiliateService {
 
     private static final BigDecimal COMMISSION_RATE = new BigDecimal("0.05");
-    private static final List<String> EARNED_STATUSES = List.of("PAID", "COMPLETED");
-    private static final List<String> VISIBLE_CONVERSION_STATUSES = List.of("PAID", "COMPLETED", "PENDING_PAYMENT");
+    private static final List<String> VISIBLE_CONVERSION_STATUSES = List.of("PAID", "PROCESSING", "COMPLETED", "PENDING_PAYMENT");
 
     private final UserRepository userRepository;
     private final TrackingEventRepository trackingEventRepository;
@@ -55,12 +54,12 @@ public class AffiliateService {
         );
         long suspiciousClicks = Math.max(0L, totalClicks - validClicks);
 
-        long convertedOrders = orderRepository.countByRefCodeAndStatusIn(refCode, EARNED_STATUSES);
+        long convertedOrders = orderRepository.countRecognizedRevenueByRefCode(refCode);
         double conversionRate = validClicks > 0
             ? Math.round((convertedOrders * 1000.0) / validClicks) / 10.0
             : 0.0;
 
-        BigDecimal estimatedCommission = orderRepository.sumCommissionByRefCodeAndStatuses(refCode, EARNED_STATUSES);
+        BigDecimal estimatedCommission = orderRepository.sumRecognizedCommissionByRefCode(refCode);
         if (estimatedCommission == null) {
             estimatedCommission = BigDecimal.ZERO;
         }

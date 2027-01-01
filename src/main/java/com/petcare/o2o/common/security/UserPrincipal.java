@@ -17,6 +17,7 @@ public class UserPrincipal implements UserDetails {
     private final String role;
     private final String referralCode;
     private final UUID branchId;
+    private final int tokenVersion;
 
     public UserPrincipal(
         UUID id,
@@ -28,6 +29,20 @@ public class UserPrincipal implements UserDetails {
         String referralCode,
         UUID branchId
     ) {
+        this(id, fullName, email, phone, passwordHash, role, referralCode, branchId, 0);
+    }
+
+    public UserPrincipal(
+        UUID id,
+        String fullName,
+        String email,
+        String phone,
+        String passwordHash,
+        String role,
+        String referralCode,
+        UUID branchId,
+        int tokenVersion
+    ) {
         this.id = id;
         this.fullName = fullName;
         this.email = email;
@@ -36,6 +51,7 @@ public class UserPrincipal implements UserDetails {
         this.role = role;
         this.referralCode = referralCode;
         this.branchId = branchId;
+        this.tokenVersion = tokenVersion;
     }
 
     public UUID getId() {
@@ -64,6 +80,10 @@ public class UserPrincipal implements UserDetails {
 
     public UUID getBranchId() {
         return branchId;
+    }
+
+    public int getTokenVersion() {
+        return tokenVersion;
     }
 
     @Override

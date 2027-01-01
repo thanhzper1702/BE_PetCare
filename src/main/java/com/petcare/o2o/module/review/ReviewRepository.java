@@ -32,4 +32,16 @@ public interface ReviewRepository extends JpaRepository<Review, UUID> {
 
     @Query("SELECT AVG(CAST(r.rating AS double)) FROM Review r WHERE r.serviceId = :serviceId")
     Double avgRatingByServiceId(@Param("serviceId") UUID serviceId);
+
+    @Query("""
+        SELECT COUNT(r) > 0 FROM Review r
+        WHERE r.userId <> :userId AND r.mediaJson IS NOT NULL AND r.mediaJson LIKE CONCAT('%', :objectKey, '%')
+        """)
+    boolean existsMediaKeyOwnedByAnotherUser(@Param("userId") UUID userId, @Param("objectKey") String objectKey);
+
+    @Query("""
+        SELECT COUNT(r) > 0 FROM Review r
+        WHERE r.id <> :excludeReviewId AND r.mediaJson IS NOT NULL AND r.mediaJson LIKE CONCAT('%', :objectKey, '%')
+        """)
+    boolean existsMediaKeyInOtherReview(@Param("excludeReviewId") UUID excludeReviewId, @Param("objectKey") String objectKey);
 }

@@ -215,4 +215,8 @@ public class Product {
     public void setVersion(Long version) {
         this.version = version;
     }
+
+    public OffsetDateTime getCreatedAt() {
+        return createdAt;
+    }
 }

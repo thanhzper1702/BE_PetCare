@@ -79,7 +79,8 @@ public class OrderMapperService {
         List<OrderItem> allItems = orderItemRepository.findByOrderIdIn(orderIds);
         Map<UUID, List<OrderItem>> itemsByOrder = allItems.stream()
             .collect(Collectors.groupingBy(OrderItem::getOrderId));
-        Map<UUID, List<Booking>> bookingsByOrder = bookingRepository.findByOrderIdIn(orderIds).stream()
+        List<Booking> allBookings = bookingRepository.findByOrderIdIn(orderIds);
+        Map<UUID, List<Booking>> bookingsByOrder = allBookings.stream()
             .collect(Collectors.groupingBy(Booking::getOrderId));
 
         Set<UUID> productIds = allItems.stream()
@@ -90,10 +91,21 @@ public class OrderMapperService {
             : productRepository.findAllById(productIds).stream()
                 .collect(Collectors.toMap(Product::getId, Function.identity()));
 
-        Map<UUID, PetService> servicesById = petServiceRepository.findAll().stream()
-            .collect(Collectors.toMap(PetService::getId, Function.identity()));
-        Map<UUID, String> branchNames = branchRepository.findAll().stream()
-            .collect(Collectors.toMap(Branch::getId, Branch::getName));
+        Set<UUID> serviceIds = allBookings.stream()
+            .map(Booking::getServiceId)
+            .collect(Collectors.toSet());
+        Map<UUID, PetService> servicesById = serviceIds.isEmpty()
+            ? Map.of()
+            : petServiceRepository.findAllById(serviceIds).stream()
+                .collect(Collectors.toMap(PetService::getId, Function.identity()));
+
+        Set<UUID> branchIds = allBookings.stream()
+            .map(Booking::getBranchId)
+            .collect(Collectors.toSet());
+        Map<UUID, String> branchNames = branchIds.isEmpty()
+            ? Map.of()
+            : branchRepository.findAllById(branchIds).stream()
+                .collect(Collectors.toMap(Branch::getId, Branch::getName));
 
         String baseUrl = appProperties.publicBaseUrl().replaceAll("/+$", "");
 

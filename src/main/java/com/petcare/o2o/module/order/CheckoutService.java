@@ -459,6 +459,11 @@ public class CheckoutService {
         if (req.expectedTotal() != null && req.expectedTotal().compareTo(order.getTotalAmount()) != 0) {
             throw new ConflictException("Tổng thanh toán đã thay đổi. Vui lòng xem lại giỏ hàng trước khi đặt.");
         }
+        if ("VNPAY".equals(paymentMethod) && order.getTotalAmount().compareTo(BigDecimal.valueOf(5000)) < 0) {
+            throw new BadRequestException(
+                "VNPay yêu cầu số tiền thanh toán tối thiểu 5.000₫. Vui lòng chọn thanh toán tại chi nhánh hoặc COD."
+            );
+        }
         order.setVoucherId(voucherId);
         order.setVoucherCode(appliedVoucherCode);
         order.setUtmSource(utmSource);

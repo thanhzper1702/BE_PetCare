@@ -9,6 +9,7 @@ import com.petcare.o2o.module.admin.AdminDtos.PatchProductRequest;
 import com.petcare.o2o.module.admin.AdminDtos.ProductUpsertRequest;
 import com.petcare.o2o.module.admin.AdminDtos.ServiceUpsertRequest;
 import com.petcare.o2o.module.admin.AdminDtos.VoucherUpsertRequest;
+import com.petcare.o2o.module.auth.SecurityAuditService;
 import com.petcare.o2o.module.booking.BookingRepository;
 import com.petcare.o2o.module.branch.Branch;
 import com.petcare.o2o.module.branch.BranchRepository;
@@ -68,6 +69,7 @@ public class AdminManagementService {
     private final TrackingEventRepository trackingEventRepository;
     private final ReviewRepository reviewRepository;
     private final R2StorageService r2StorageService;
+    private final SecurityAuditService securityAuditService;
 
     private final FlashSaleService sales;
 
@@ -85,7 +87,8 @@ public class AdminManagementService {
         VoucherRepository voucherRepository,
         TrackingEventRepository trackingEventRepository,
         ReviewRepository reviewRepository,
-        R2StorageService r2StorageService
+        R2StorageService r2StorageService,
+        SecurityAuditService securityAuditService
     ) {
         this.sales = sales;
         this.orderRepository = orderRepository;
@@ -101,6 +104,7 @@ public class AdminManagementService {
         this.trackingEventRepository = trackingEventRepository;
         this.reviewRepository = reviewRepository;
         this.r2StorageService = r2StorageService;
+        this.securityAuditService = securityAuditService;
     }
 
     @Transactional(readOnly = true)
@@ -227,7 +231,7 @@ public class AdminManagementService {
         sales.checkRegularPrice(p.getId(), p.getPrice());
         Product saved = productRepository.saveAndFlush(p);
         if (R2StorageService.isR2ObjectKey(previousImage) && !previousImage.equals(saved.getImageUrl())) {
-            r2StorageService.deleteObjectQuietly(previousImage);
+            r2StorageService.deleteObjectAfterCommitQuietly(previousImage);
         }
         return productResult(saved, false, null);
     }
@@ -281,7 +285,7 @@ public class AdminManagementService {
         String previousImage = p.getImageUrl();
         productRepository.delete(p);
         productRepository.flush();
-        r2StorageService.deleteObjectQuietly(previousImage);
+        r2StorageService.deleteObjectAfterCommitQuietly(previousImage);
     }
 
     @Transactional
@@ -322,7 +326,7 @@ public class AdminManagementService {
         PetService saved = petServiceRepository.saveAndFlush(s);
         syncServiceBranches(saved, req.branchIds());
         if (R2StorageService.isR2ObjectKey(previousImage) && !previousImage.equals(saved.getImageUrl())) {
-            r2StorageService.deleteObjectQuietly(previousImage);
+            r2StorageService.deleteObjectAfterCommitQuietly(previousImage);
         }
         return PetServiceDto.from(saved, List.of());
     }
@@ -345,7 +349,7 @@ public class AdminManagementService {
         }
         petServiceRepository.delete(s);
         petServiceRepository.flush();
-        r2StorageService.deleteObjectQuietly(previousImage);
+        r2StorageService.deleteObjectAfterCommitQuietly(previousImage);
     }
 
     @Transactional(readOnly = true)
@@ -632,20 +636,35 @@ public class AdminManagementService {
     @Transactional(readOnly = true)
     public List<AdminTrackingEventDto> listTrackingEvents(String eventName, String utmSource, int limit) {
         int safeLimit = Math.min(200, Math.max(1, limit));
-        String eventFilter = eventName != null ? eventName.trim() : "";
-        String utmFilter = utmSource != null ? utmSource.trim() : "";
+        String eventFilter = eventName != null && !eventName.isBlank() && !"ALL".equalsIgnoreCase(eventName.trim())
+            ? eventName.trim()
+            : null;
+        String utmFilter = utmSource != null && !utmSource.isBlank() && !"ALL".equalsIgnoreCase(utmSource.trim())
+            ? utmSource.trim()
+            : null;
 
-        return trackingEventRepository.findAll(Sort.by(Sort.Direction.DESC, "occurredAt")).stream()
-            .filter(e -> eventFilter.isEmpty() || "ALL".equalsIgnoreCase(eventFilter) || eventFilter.equalsIgnoreCase(e.getEventName()))
-            .filter(e -> utmFilter.isEmpty() || "ALL".equalsIgnoreCase(utmFilter) || utmFilter.equalsIgnoreCase(e.getUtmSource()))
-            .limit(safeLimit)
+        return trackingEventRepository.findFilteredRecent(
+            eventFilter,
+            utmFilter,
+            org.springframework.data.domain.PageRequest.of(0, safeLimit)
+        ).stream()
             .map(this::toTrackingEventDto)
             .toList();
     }
 
     @Transactional
-    public void clearTrackingEvents() {
+    public void clearTrackingEvents(UUID actorId, String ip, String userAgent) {
+        long count = trackingEventRepository.count();
         trackingEventRepository.deleteAllInBatch();
+        securityAuditService.recordInCurrentTx(
+            actorId,
+            "ADMIN_CLEAR_TRACKING_EVENTS",
+            ip,
+            userAgent,
+            "SUCCESS",
+            true,
+            "Admin đã xóa toàn bộ nhật ký sự kiện tracking (" + count + " bản ghi)"
+        );
     }
 
     private AdminTrackingEventDto toTrackingEventDto(TrackingEvent e) {

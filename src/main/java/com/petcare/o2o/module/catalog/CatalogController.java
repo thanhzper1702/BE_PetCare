@@ -43,8 +43,10 @@ public class CatalogController {
     }
 
     @GetMapping("/services")
-    public List<PetServiceDto> listServices() {
-        return catalogService.getServices();
+    public org.springframework.http.ResponseEntity<List<PetServiceDto>> listServices() {
+        return org.springframework.http.ResponseEntity.ok()
+            .cacheControl(org.springframework.http.CacheControl.maxAge(java.time.Duration.ofSeconds(30)).cachePublic())
+            .body(catalogService.getServices());
     }
 
     @GetMapping("/services/{slug}")
@@ -53,7 +55,9 @@ public class CatalogController {
     }
 
     @GetMapping("/combos")
-    public List<ComboPackageDto> listCombos() {
-        return catalogService.getCombos();
+    public org.springframework.http.ResponseEntity<List<ComboPackageDto>> listCombos() {
+        return org.springframework.http.ResponseEntity.ok()
+            .cacheControl(org.springframework.http.CacheControl.maxAge(java.time.Duration.ofSeconds(30)).cachePublic())
+            .body(catalogService.getCombos());
     }
 }

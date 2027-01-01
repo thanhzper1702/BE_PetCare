@@ -206,7 +206,8 @@ public class SupportChatService {
                 List<MediaAttachmentDto> verifiedAttachments = r2StorageService.validateAndVerifyUserMediaAttachments(
                     request.attachments(),
                     "chat",
-                    MAX_CHAT_ATTACHMENTS
+                    MAX_CHAT_ATTACHMENTS,
+                    actor.id()
                 );
                 if (actor.customer() && position.resolved()) {
                     repository.changeOwner(id, actor.id(), null, "REOPEN", position);

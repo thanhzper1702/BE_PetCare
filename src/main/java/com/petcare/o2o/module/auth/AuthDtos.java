@@ -39,6 +39,7 @@ public final class AuthDtos {
         String email,
         String phone,
         String role,
+        String branchId,
         String referralCode,
         String defaultAddress,
         boolean notifyVaccineEmail,
@@ -51,6 +52,7 @@ public final class AuthDtos {
                 user.getEmail(),
                 user.getPhone(),
                 user.getRole(),
+                user.getBranchId() != null ? user.getBranchId().toString() : null,
                 user.getReferralCode(),
                 user.getDefaultAddress(),
                 user.getNotifyVaccineEmail() == null || Boolean.TRUE.equals(user.getNotifyVaccineEmail()),
@@ -82,8 +84,13 @@ public final class AuthDtos {
 
     public record ChangePasswordResponse(
         boolean updated,
-        String message
-    ) {}
+        String message,
+        String accessToken
+    ) {
+        public ChangePasswordResponse(boolean updated, String message) {
+            this(updated, message, null);
+        }
+    }
 
     public record AuthResponse(
         String accessToken,

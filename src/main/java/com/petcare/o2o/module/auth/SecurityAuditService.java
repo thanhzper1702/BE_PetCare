@@ -77,6 +77,31 @@ public class SecurityAuditService {
         return recentFailures >= 5;
     }
 
+    @Transactional(readOnly = true)
+    public boolean isEmailLoginRateLimited(String email) {
+        if (email == null || email.isBlank()) return false;
+        LocalDateTime windowStart = LocalDateTime.now().minusMinutes(15);
+        long recentFailures = repository.countByActionAndDetailsContainingIgnoreCaseAndCreatedAtAfter(
+            "LOGIN_FAILED",
+            email.trim(),
+            windowStart
+        );
+        return recentFailures >= 8;
+    }
+
+    @Transactional(readOnly = true)
+    public boolean isPasswordChangeRateLimited(UUID userId) {
+        if (userId == null) return false;
+        LocalDateTime windowStart = LocalDateTime.now().minusMinutes(15);
+        long recentFailures = repository.countByUserIdAndActionAndStatusAndCreatedAtAfter(
+            userId,
+            "PASSWORD_CHANGE",
+            "FAILED",
+            windowStart
+        );
+        return recentFailures >= 5;
+    }
+
     @Transactional(propagation = Propagation.REQUIRES_NEW)
     public boolean recordLoginFailureAndDetectBruteForce(
         UUID userId,

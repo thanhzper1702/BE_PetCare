@@ -83,6 +83,22 @@ public interface OrderRepository extends JpaRepository<Order, UUID> {
     long countByRefCodeAndStatusIn(String refCode, List<String> statuses);
 
     @Query("""
+        SELECT COUNT(o)
+        FROM Order o
+        WHERE o.refCode = :refCode
+          AND (o.status IN ('PAID', 'COMPLETED') OR (o.status = 'PROCESSING' AND o.successfulPayment = true))
+        """)
+    long countRecognizedRevenueByRefCode(@Param("refCode") String refCode);
+
+    @Query("""
+        SELECT COALESCE(SUM(o.commissionAmount), 0)
+        FROM Order o
+        WHERE o.refCode = :refCode
+          AND (o.status IN ('PAID', 'COMPLETED') OR (o.status = 'PROCESSING' AND o.successfulPayment = true))
+        """)
+    java.math.BigDecimal sumRecognizedCommissionByRefCode(@Param("refCode") String refCode);
+
+    @Query("""
         SELECT COALESCE(SUM(o.commissionAmount), 0)
         FROM Order o
         WHERE o.refCode = :refCode AND o.status IN :statuses

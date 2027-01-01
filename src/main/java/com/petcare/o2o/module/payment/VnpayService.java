@@ -85,9 +85,9 @@ public class VnpayService {
         for (Map.Entry<String, String> entry : sortedParams.entrySet()) {
             if (!first) sb.append('&');
             first = false;
-            sb.append(URLEncoder.encode(entry.getKey(), StandardCharsets.US_ASCII));
+            sb.append(URLEncoder.encode(entry.getKey(), StandardCharsets.UTF_8));
             sb.append('=');
-            sb.append(URLEncoder.encode(entry.getValue(), StandardCharsets.US_ASCII));
+            sb.append(URLEncoder.encode(entry.getValue(), StandardCharsets.UTF_8));
         }
         return sb.toString();
     }

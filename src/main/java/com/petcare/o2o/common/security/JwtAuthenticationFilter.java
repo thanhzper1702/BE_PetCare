@@ -16,9 +16,14 @@ import org.springframework.web.filter.OncePerRequestFilter;
 public class JwtAuthenticationFilter extends OncePerRequestFilter {
 
     private final JwtTokenProvider tokenProvider;
+    private final UserSessionValidator sessionValidator;
 
-    public JwtAuthenticationFilter(JwtTokenProvider tokenProvider) {
+    public JwtAuthenticationFilter(
+        JwtTokenProvider tokenProvider,
+        UserSessionValidator sessionValidator
+    ) {
         this.tokenProvider = tokenProvider;
+        this.sessionValidator = sessionValidator;
     }
 
     @Override
@@ -32,14 +37,19 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
             String token = header.substring(7).trim();
             if (!token.isEmpty()) {
                 try {
-                    UserPrincipal principal = tokenProvider.parseToken(token);
-                    UsernamePasswordAuthenticationToken auth = new UsernamePasswordAuthenticationToken(
-                        principal,
-                        null,
-                        principal.getAuthorities()
-                    );
-                    auth.setDetails(new WebAuthenticationDetailsSource().buildDetails(request));
-                    SecurityContextHolder.getContext().setAuthentication(auth);
+                    UserPrincipal parsed = tokenProvider.parseToken(token);
+                    UserPrincipal principal = sessionValidator.validateAndRefresh(parsed);
+                    if (principal != null) {
+                        UsernamePasswordAuthenticationToken auth = new UsernamePasswordAuthenticationToken(
+                            principal,
+                            null,
+                            principal.getAuthorities()
+                        );
+                        auth.setDetails(new WebAuthenticationDetailsSource().buildDetails(request));
+                        SecurityContextHolder.getContext().setAuthentication(auth);
+                    } else {
+                        SecurityContextHolder.clearContext();
+                    }
                 } catch (Exception ex) {
                     SecurityContextHolder.clearContext();
                 }

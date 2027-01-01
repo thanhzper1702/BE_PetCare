@@ -7,6 +7,7 @@ import com.petcare.o2o.common.exception.TooManyRequestsException;
 import com.petcare.o2o.common.exception.UnauthorizedException;
 import com.petcare.o2o.common.security.JwtTokenProvider;
 import com.petcare.o2o.common.security.UserPrincipal;
+import com.petcare.o2o.common.security.UserSessionValidator;
 import com.petcare.o2o.common.util.IpUtils;
 import com.petcare.o2o.module.auth.AuthDtos.AuthResponse;
 import com.petcare.o2o.module.auth.AuthDtos.ChangePasswordRequest;
@@ -26,31 +27,34 @@ import org.springframework.transaction.annotation.Transactional;
 public class AuthService {
 
     private static final SecureRandom RANDOM = new SecureRandom();
+    private static final char[] REFERRAL_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789".toCharArray();
 
     private final UserRepository userRepository;
     private final PasswordEncoder passwordEncoder;
     private final JwtTokenProvider jwtTokenProvider;
     private final SecurityAuditService securityAuditService;
+    private final UserSessionValidator userSessionValidator;
 
     public AuthService(
         UserRepository userRepository,
         PasswordEncoder passwordEncoder,
         JwtTokenProvider jwtTokenProvider,
-        SecurityAuditService securityAuditService
+        SecurityAuditService securityAuditService,
+        UserSessionValidator userSessionValidator
     ) {
         this.userRepository = userRepository;
         this.passwordEncoder = passwordEncoder;
         this.jwtTokenProvider = jwtTokenProvider;
         this.securityAuditService = securityAuditService;
+        this.userSessionValidator = userSessionValidator;
     }
 
-    @Transactional(noRollbackFor = { BadRequestException.class, UnauthorizedException.class, TooManyRequestsException.class })
     public AuthResponse login(LoginRequest req, HttpServletRequest httpReq) {
         String ip = IpUtils.extractClientIp(httpReq);
         String ua = IpUtils.extractUserAgent(httpReq);
         String email = req.email().trim().toLowerCase(Locale.ROOT);
 
-        if (securityAuditService.isIpLoginRateLimited(ip)) {
+        if (securityAuditService.isIpLoginRateLimited(ip) || securityAuditService.isEmailLoginRateLimited(email)) {
             securityAuditService.record(
                 null,
                 "LOGIN_RATE_LIMITED",
@@ -58,7 +62,7 @@ public class AuthService {
                 ua,
                 "BLOCKED",
                 true,
-                "Tạm khóa 15 phút do vượt ngưỡng 5 lần đăng nhập sai (email: " + email + ")"
+                "Tạm khóa 15 phút do vượt ngưỡng đăng nhập sai (email: " + email + ")"
             );
             throw new TooManyRequestsException(
                 "Bạn đã đăng nhập sai quá 5 lần. Vui lòng thử lại sau 15 phút."
@@ -161,7 +165,7 @@ public class AuthService {
         return UserProfileDto.from(userRepository.save(user));
     }
 
-    @Transactional(noRollbackFor = BadRequestException.class)
+    @Transactional(noRollbackFor = { BadRequestException.class, TooManyRequestsException.class })
     public ChangePasswordResponse changePassword(
         UserPrincipal principal,
         ChangePasswordRequest req,
@@ -173,8 +177,14 @@ public class AuthService {
         String ip = IpUtils.extractClientIp(httpReq);
         String ua = IpUtils.extractUserAgent(httpReq);
 
+        if (securityAuditService.isPasswordChangeRateLimited(user.getId())) {
+            throw new TooManyRequestsException(
+                "Bạn đã nhập sai mật khẩu hiện tại quá nhiều lần. Vui lòng thử lại sau 15 phút."
+            );
+        }
+
         if (!user.verifyPassword(req.currentPassword(), passwordEncoder)) {
-            securityAuditService.record(
+            securityAuditService.recordInCurrentTx(
                 user.getId(),
                 "PASSWORD_CHANGE",
                 ip,
@@ -191,10 +201,12 @@ public class AuthService {
         }
 
         user.setPasswordHash(passwordEncoder.encode(req.newPassword()));
-        userRepository.save(user);
+        user.bumpTokenVersion();
+        User saved = userRepository.saveAndFlush(user);
+        userSessionValidator.evict(saved.getId());
 
         securityAuditService.recordInCurrentTx(
-            user.getId(),
+            saved.getId(),
             "PASSWORD_CHANGE",
             ip,
             ua,
@@ -202,7 +214,8 @@ public class AuthService {
             false,
             "Đổi mật khẩu tài khoản thành công"
         );
-        return new ChangePasswordResponse(true, "Đã cập nhật mật khẩu mới thành công!");
+        String refreshedToken = jwtTokenProvider.generateToken(toPrincipal(saved));
+        return new ChangePasswordResponse(true, "Đã cập nhật mật khẩu mới thành công!", refreshedToken);
     }
 
     private UserPrincipal toPrincipal(User user) {
@@ -214,7 +227,8 @@ public class AuthService {
             user.getPasswordHash(),
             user.getRole(),
             user.getReferralCode(),
-            user.getBranchId()
+            user.getBranchId(),
+            user.getTokenVersion()
         );
     }
 
@@ -227,8 +241,17 @@ public class AuthService {
             prefix = prefix.substring(0, 6);
         }
         String candidate = "PET_" + prefix;
-        while (userRepository.existsByReferralCodeIgnoreCase(candidate)) {
-            candidate = "PET_" + prefix + (10 + RANDOM.nextInt(89));
+        int attempts = 0;
+        while (userRepository.existsByReferralCodeIgnoreCase(candidate) && attempts < 20) {
+            attempts++;
+            StringBuilder suffix = new StringBuilder(6);
+            for (int i = 0; i < 6; i++) {
+                suffix.append(REFERRAL_ALPHABET[RANDOM.nextInt(REFERRAL_ALPHABET.length)]);
+            }
+            candidate = "PET_" + prefix + suffix;
+        }
+        if (userRepository.existsByReferralCodeIgnoreCase(candidate)) {
+            candidate = "PET_" + java.util.UUID.randomUUID().toString().replace("-", "").substring(0, 10).toUpperCase(Locale.ROOT);
         }
         return candidate;
     }

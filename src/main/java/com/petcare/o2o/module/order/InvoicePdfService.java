@@ -124,13 +124,24 @@ public class InvoicePdfService {
             }
             doc.add(new Paragraph(" ", bodyFont));
 
+            java.util.Map<UUID, PetService> serviceMap = bookings.isEmpty()
+                ? java.util.Map.of()
+                : petServiceRepository.findAllById(
+                    bookings.stream().map(Booking::getServiceId).collect(java.util.stream.Collectors.toSet())
+                ).stream().collect(java.util.stream.Collectors.toMap(PetService::getId, s -> s));
+            java.util.Map<UUID, Branch> branchMap = bookings.isEmpty()
+                ? java.util.Map.of()
+                : branchRepository.findAllById(
+                    bookings.stream().map(Booking::getBranchId).collect(java.util.stream.Collectors.toSet())
+                ).stream().collect(java.util.stream.Collectors.toMap(Branch::getId, b -> b));
+
             if (!bookings.isEmpty()) {
                 Paragraph bkHeading = new Paragraph("Lich hen Dich vu tai Chi nhanh", headingFont);
                 bkHeading.setSpacingAfter(6);
                 doc.add(bkHeading);
                 for (Booking bk : bookings) {
-                    PetService srv = petServiceRepository.findById(bk.getServiceId()).orElse(null);
-                    Branch br = branchRepository.findById(bk.getBranchId()).orElse(null);
+                    PetService srv = serviceMap.get(bk.getServiceId());
+                    Branch br = branchMap.get(bk.getBranchId());
                     String line = String.format(
                         "- %s | Be %s | %s (%s %s-%s) | %s",
                         srv != null ? srv.getName() : "Dich vu",
@@ -177,11 +188,16 @@ public class InvoicePdfService {
             doc.add(total);
 
             if (!bookings.isEmpty()) {
-                byte[] qrBytes = qrTokenService.generateQrPng(bookings.get(0).getQrToken(), 140);
-                Image qrImg = Image.getInstance(qrBytes);
-                qrImg.scaleAbsolute(110, 110);
-                doc.add(qrImg);
-                doc.add(new Paragraph("QR Check-in: " + bookings.get(0).getQrToken(), smallFont));
+                for (Booking bk : bookings) {
+                    byte[] qrBytes = qrTokenService.generateQrPng(bk.getQrToken(), 140);
+                    Image qrImg = Image.getInstance(qrBytes);
+                    qrImg.scaleAbsolute(110, 110);
+                    doc.add(qrImg);
+                    doc.add(new Paragraph(
+                        "QR Check-in (" + bk.getPetNameSnapshot() + " - " + bk.getBookingDate() + " " + bk.getStartTime() + "): " + bk.getQrToken(),
+                        smallFont
+                    ));
+                }
             }
 
             String sig = order.getInvoiceSignature() != null ? order.getInvoiceSignature() : "PENDING_SIGNATURE";

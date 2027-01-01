@@ -112,7 +112,7 @@ public class BookingCheckinController {
         }
 
         User dbUser = userRepository.findById(staff.getId()).orElse(null);
-        if (dbUser != null && Boolean.FALSE.equals(dbUser.getActive())) {
+        if (dbUser == null || Boolean.FALSE.equals(dbUser.getActive())) {
             securityAuditService.record(
                 staff.getId(),
                 "QR_CHECKIN",
@@ -120,13 +120,13 @@ public class BookingCheckinController {
                 ua,
                 "FAILED",
                 true,
-                "Locked account attempted QR check-in for booking " + booking.getId()
+                "Locked or missing account attempted QR check-in for booking " + booking.getId()
             );
-            throw new ForbiddenException("Tài khoản đã bị tạm khóa, không thể thực hiện check-in.");
+            throw new ForbiddenException("Tài khoản không hợp lệ hoặc đã bị tạm khóa, không thể thực hiện check-in.");
         }
 
-        String effectiveRole = dbUser != null ? dbUser.getRole() : staff.getRole();
-        UUID effectiveBranchId = dbUser != null ? dbUser.getBranchId() : staff.getBranchId();
+        String effectiveRole = dbUser.getRole();
+        UUID effectiveBranchId = dbUser.getBranchId();
 
         if ("STAFF".equalsIgnoreCase(effectiveRole)) {
             if (effectiveBranchId == null) {
@@ -167,6 +167,11 @@ public class BookingCheckinController {
                 : "";
             throw new ConflictException("Lịch hẹn này đã được check-in trước đó lúc " + formattedTime);
         }
+        if ("IN_SERVICE".equals(booking.getStatus())
+            || "READY_FOR_PICKUP".equals(booking.getStatus())
+            || "COMPLETED".equals(booking.getStatus())) {
+            throw new ConflictException("Lịch hẹn này đã qua bước check-in (trạng thái hiện tại: " + booking.getStatus() + ").");
+        }
 
         boolean orderReadyForCheckin = "PAID".equals(order.getStatus())
             || ("PROCESSING".equals(order.getStatus()) && ("PAY_AT_STORE".equals(order.getPaymentMethod()) || order.recognizesRevenue()));
@@ -205,7 +210,7 @@ public class BookingCheckinController {
             booking.getId(),
             "checkin_" + booking.getId()
         );
-        securityAuditService.record(
+        securityAuditService.recordInCurrentTx(
             staff.getId(),
             "QR_CHECKIN",
             ip,

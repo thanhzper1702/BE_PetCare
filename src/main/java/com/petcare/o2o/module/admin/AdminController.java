@@ -228,8 +228,15 @@ public class AdminController {
 
     @DeleteMapping("/events")
     @ResponseStatus(HttpStatus.NO_CONTENT)
-    public void clearTrackingEvents() {
-        adminManagementService.clearTrackingEvents();
+    public void clearTrackingEvents(
+        @AuthenticationPrincipal UserPrincipal actor,
+        HttpServletRequest httpRequest
+    ) {
+        adminManagementService.clearTrackingEvents(
+            actor != null ? actor.getId() : null,
+            com.petcare.o2o.common.util.IpUtils.extractClientIp(httpRequest),
+            com.petcare.o2o.common.util.IpUtils.extractUserAgent(httpRequest)
+        );
     }
 
     @GetMapping("/users")

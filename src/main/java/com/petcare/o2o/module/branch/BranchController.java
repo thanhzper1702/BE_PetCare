@@ -22,11 +22,13 @@ public class BranchController {
     }
 
     @GetMapping
-    public List<BranchDto> listBranches(
+    public org.springframework.http.ResponseEntity<List<BranchDto>> listBranches(
         @RequestParam(required = false) Double lat,
         @RequestParam(required = false) Double lng
     ) {
-        return branchService.getBranches(lat, lng);
+        return org.springframework.http.ResponseEntity.ok()
+            .cacheControl(org.springframework.http.CacheControl.maxAge(java.time.Duration.ofSeconds(60)).cachePublic())
+            .body(branchService.getBranches(lat, lng));
     }
 
     @GetMapping("/{slug}")

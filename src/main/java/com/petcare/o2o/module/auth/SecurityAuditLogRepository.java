@@ -16,6 +16,19 @@ public interface SecurityAuditLogRepository extends JpaRepository<SecurityAuditL
 
     long countByIpAddressAndActionAndCreatedAtAfter(String ipAddress, String action, LocalDateTime after);
 
+    long countByUserIdAndActionAndStatusAndCreatedAtAfter(
+        UUID userId,
+        String action,
+        String status,
+        LocalDateTime after
+    );
+
+    long countByActionAndDetailsContainingIgnoreCaseAndCreatedAtAfter(
+        String action,
+        String emailFragment,
+        LocalDateTime after
+    );
+
     Page<SecurityAuditLog> findByIsAnomalousTrueOrderByCreatedAtDesc(Pageable pageable);
 
     java.util.List<SecurityAuditLog> findByIsAnomalousTrueOrderByCreatedAtDesc();

@@ -57,7 +57,7 @@ app:
     tmn-code: ${VNPAY_TMN_CODE:DEMO_TMN}
     hash-secret: ${VNPAY_HASH_SECRET:DEMO_HASH_SECRET_CHANGE_ME_VNPAY_SANDBOX}
     pay-url: ${VNPAY_PAY_URL:https://sandbox.vnpayment.vn/paymentv2/vpcpay.html}
-    return-url: ${VNPAY_RETURN_URL:http://localhost:5173/payment/vnpay-return}
+    return-url: ${VNPAY_RETURN_URL:http://localhost:3000/payment/vnpay-return}
   mail:
     brevo-api-key: ${BREVO_API_KEY:}
     brevo-api-url: ${BREVO_API_URL:https://api.brevo.com/v3/smtp/email}

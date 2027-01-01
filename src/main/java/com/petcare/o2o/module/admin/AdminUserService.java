@@ -3,6 +3,7 @@ package com.petcare.o2o.module.admin;
 import com.petcare.o2o.common.exception.BadRequestException;
 import com.petcare.o2o.common.exception.ConflictException;
 import com.petcare.o2o.common.exception.ResourceNotFoundException;
+import com.petcare.o2o.common.security.UserSessionValidator;
 import com.petcare.o2o.common.util.IpUtils;
 import com.petcare.o2o.module.admin.AdminDtos.AdminUserDto;
 import com.petcare.o2o.module.admin.AdminDtos.CreateAdminUserRequest;
@@ -52,6 +53,7 @@ public class AdminUserService {
     private final PasswordEncoder passwordEncoder;
     private final AuthService authService;
     private final SecurityAuditService securityAuditService;
+    private final UserSessionValidator userSessionValidator;
 
     public AdminUserService(
         UserRepository userRepository,
@@ -64,7 +66,8 @@ public class AdminUserService {
         TrackingEventRepository trackingEventRepository,
         PasswordEncoder passwordEncoder,
         AuthService authService,
-        SecurityAuditService securityAuditService
+        SecurityAuditService securityAuditService,
+        UserSessionValidator userSessionValidator
     ) {
         this.userRepository = userRepository;
         this.branchRepository = branchRepository;
@@ -77,6 +80,7 @@ public class AdminUserService {
         this.passwordEncoder = passwordEncoder;
         this.authService = authService;
         this.securityAuditService = securityAuditService;
+        this.userSessionValidator = userSessionValidator;
     }
 
     @Transactional(readOnly = true)
@@ -204,13 +208,25 @@ public class AdminUserService {
         }
 
         String previousRole = target.getRole();
+        UUID previousBranchId = target.getBranchId();
+        boolean previousActive = target.getActive() == null || Boolean.TRUE.equals(target.getActive());
+        boolean passwordChanged = req.newPassword() != null && !req.newPassword().isBlank();
+        boolean securityChanged = passwordChanged
+            || !role.equals(previousRole)
+            || !java.util.Objects.equals(previousBranchId, resolvedBranchId)
+            || previousActive != nextActive;
+
         target.setFullName(fullName);
         target.setPhone(phone);
         target.setRole(role);
         target.setBranchId(resolvedBranchId);
         target.setActive(nextActive);
+        if (securityChanged) {
+            target.bumpTokenVersion();
+        }
 
         User saved = userRepository.saveAndFlush(target);
+        userSessionValidator.evict(saved.getId());
         recordAudit(
             actorId,
             "ADMIN_USER_UPDATE",
@@ -240,7 +256,9 @@ public class AdminUserService {
         }
 
         target.setActive(resolvedActive);
+        target.bumpTokenVersion();
         User saved = userRepository.saveAndFlush(target);
+        userSessionValidator.evict(saved.getId());
         recordAudit(
             actorId,
             "ADMIN_USER_STATUS",
@@ -274,6 +292,7 @@ public class AdminUserService {
         String deletedRole = target.getRole();
         userRepository.deleteById(userId);
         userRepository.flush();
+        userSessionValidator.evict(userId);
 
         recordAudit(
             actorId,

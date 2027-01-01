@@ -49,6 +49,9 @@ public class User {
     @Column(nullable = false)
     private Boolean active = true;
 
+    @Column(name = "token_version", nullable = false)
+    private Integer tokenVersion = 0;
+
     @Column(name = "created_at", nullable = false)
     private LocalDateTime createdAt;
 
@@ -69,6 +72,21 @@ public class User {
         if (active == null) {
             active = true;
         }
+        if (tokenVersion == null) {
+            tokenVersion = 0;
+        }
+    }
+
+    public Integer getTokenVersion() {
+        return tokenVersion == null ? 0 : tokenVersion;
+    }
+
+    public void setTokenVersion(Integer tokenVersion) {
+        this.tokenVersion = tokenVersion == null ? 0 : tokenVersion;
+    }
+
+    public void bumpTokenVersion() {
+        this.tokenVersion = getTokenVersion() + 1;
     }
 
     public boolean verifyPassword(String rawPassword, PasswordEncoder encoder) {
