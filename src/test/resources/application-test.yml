@@ -29,7 +29,7 @@ app:
     tmn-code: TESTTMN01
     hash-secret: TESTVNPAYHASHSECRETKEY1234567890
     pay-url: https://sandbox.vnpayment.vn/paymentv2/vpcpay.html
-    return-url: http://localhost:5173/payment/vnpay-return
+    return-url: http://localhost:3000/payment/vnpay-return
   mail:
     brevo-api-key: ""
     brevo-api-url: https://api.brevo.com/v3/smtp/email

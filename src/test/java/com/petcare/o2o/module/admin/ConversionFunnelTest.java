@@ -56,6 +56,17 @@ class ConversionFunnelTest {
         assertThat(result.overallConversionPct()).isZero();
     }
 
+    @Test
+    void quickBuyCountsOnceForPurchaseRateButDoesNotInventDetailViews() {
+        var result = ConversionFunnel.summarize(List.of(
+            event("quick", "page_view", 0, null), event("quick", "add_to_cart", 1, null),
+            event("quick", "begin_checkout", 2, null), event("browse", "page_view", 0, null)),
+            List.of(order("PC760001", "quick", "PAID"), order("PC760002", "quick", "PAID")));
+        assertThat(result.overallConversionPct()).isZero();
+        assertThat(result.convertedSessions()).isOne();
+        assertThat(result.purchaseRatePct()).isEqualTo(50);
+    }
+
     private Order order(String code, String session, String status) {
         Order order = new Order();
         order.setId(UUID.randomUUID());

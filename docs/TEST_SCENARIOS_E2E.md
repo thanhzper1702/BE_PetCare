@@ -9,13 +9,13 @@ Tài liệu này cung cấp bộ kịch bản kiểm thử đầy đủ từ đ�
 ### 0.1. Cấu hình `.env`
 - **Backend (`D:\tmdt\BE_PetCare\.env`):**
   - `SPRING_DATASOURCE_URL` / `USERNAME` / `PASSWORD`: trỏ Neon PostgreSQL (`sslmode=require`, tắt `Connection pooling`).
-  - `VNPAY_TMN_CODE`, `VNPAY_HASH_SECRET`, `VNPAY_PAY_URL`, `VNPAY_RETURN_URL=http://localhost:5173/payment/vnpay-return`.
+  - `VNPAY_TMN_CODE`, `VNPAY_HASH_SECRET`, `VNPAY_PAY_URL`, `VNPAY_RETURN_URL=http://localhost:3000/payment/vnpay-return`.
   - `MAIL_USERNAME`, `MAIL_PASSWORD` (App Password 16 ký tự viết liền).
-  - Khuyến nghị khi test local: `FE_PUBLIC_BASE_URL=http://localhost:5173`.
+  - Khuyến nghị khi test local: `FE_PUBLIC_BASE_URL=http://localhost:3000`.
 - **Frontend (`D:\tmdt\FE_PetCare\.env`):**
-  - `VITE_USE_MOCK=false`
-  - `VITE_API_BASE_URL=http://localhost:8080/api`
-  - `VITE_SITE_URL=http://localhost:5173`
+  - `NEXT_PUBLIC_USE_MOCK=false`
+  - `NEXT_PUBLIC_API_BASE_URL=http://localhost:8080/api`
+  - `NEXT_PUBLIC_SITE_URL=http://localhost:3000`
 
 ### 0.2. Khởi chạy hệ thống
 - Terminal 1 (Backend):
@@ -29,7 +29,7 @@ Tài liệu này cung cấp bộ kịch bản kiểm thử đầy đủ từ đ�
   cd D:\tmdt\FE_PetCare
   npm run dev
   ```
-  - Kỳ vọng: Mở được `http://localhost:5173`, DevTools → Network thấy các request gọi thật tới `http://localhost:8080/api/...` (không chạy mock).
+  - Kỳ vọng: Mở được `http://localhost:3000`, DevTools → Network thấy các request gọi thật tới `http://localhost:8080/api/...` (không chạy mock).
 
 ### 0.3. Dữ liệu test có sẵn trong DB (`V2__seed_catalog_branches_vouchers.sql`)
 
@@ -79,9 +79,9 @@ mvn clean test
 
 #### TC-01.1 — Chặn khách vãng lai (Mandatory Login) & Dọn sạch giỏ khi Đăng xuất
 - **Thao tác (chưa đăng nhập / tab ẩn danh):**
-  1. Mở `http://localhost:5173/san-pham`, bấm **Thêm vào giỏ** trên thẻ sản phẩm hoặc trong trang chi tiết `/san-pham/{slug}`.
+  1. Mở `http://localhost:3000/san-pham`, bấm **Thêm vào giỏ** trên thẻ sản phẩm hoặc trong trang chi tiết `/san-pham/{slug}`.
   2. Vào `/dat-lich`, chọn chi nhánh/dịch vụ/giờ/bé thú cưng → bấm **Xác nhận đặt lịch**.
-  3. Truy cập trực tiếp URL `http://localhost:5173/gio-hang` hoặc `http://localhost:5173/thanh-toan`.
+  3. Truy cập trực tiếp URL `http://localhost:3000/gio-hang` hoặc `http://localhost:3000/thanh-toan`.
   4. Đăng nhập tài khoản A, thêm sản phẩm vào giỏ → bấm **Đăng xuất** → kiểm tra badge giỏ hàng và quay lại trang chủ.
   5. Gọi API trực tiếp qua PowerShell (không có header `Authorization`):
      ```powershell
@@ -198,7 +198,7 @@ mvn clean test
   2. Nhập thẻ test: Số thẻ `9704198526191432198`, Tên `NGUYEN VAN A`, Ngày phát hành `07/15` → **Tiếp tục**.
   3. Nhập OTP `123456` → **Thanh toán**.
 - **Kết quả mong đợi:**
-  - VNPay chuyển hướng về `http://localhost:5173/payment/vnpay-return?vnp_...`.
+  - VNPay chuyển hướng về `http://localhost:3000/payment/vnpay-return?vnp_...`.
   - Trang FE hiển thị **Thanh toán thành công!**, mã đơn `#PC...`, tổng tiền `427.200₫`, **ảnh mã QR check-in**, danh sách sản phẩm đã mua, và nút **Lưu ảnh QR** tải được file `.svg`.
   - Trong Neon DB:
     - `orders.status = 'PAID'`, `invoice_signature` có chuỗi HMAC-SHA256.
@@ -330,7 +330,7 @@ mvn clean test
 
 #### TC-08.2 — Luồng Affiliate 5% (Có chuyển đổi thật) & Chặn tự giới thiệu (Self-Referral)
 - **Thao tác:**
-  1. Đăng nhập `minhanh@petcare.vn` → vào `/affiliate` → bấm **Sao chép liên kết** (`http://localhost:5173/?ref=PET_MINH99&utm_source=affiliate&utm_medium=referral`).
+  1. Đăng nhập `minhanh@petcare.vn` → vào `/affiliate` → bấm **Sao chép liên kết** (`http://localhost:3000/?ref=PET_MINH99&utm_source=affiliate&utm_medium=referral`).
   2. **Mở cửa sổ Ẩn danh (Incognito)**, dán link giới thiệu đó vào trình duyệt → chờ 2 giây để `affiliate_click` gửi về BE.
   3. Trong cửa sổ Ẩn danh đó, đăng nhập bằng **tài khoản khác** (tài khoản bạn tạo ở TC-01.2), mua 1 sản phẩm bất kỳ (ví dụ `prod_05`, `195.000₫`, chọn `Nhận tại chi nhánh`) và thanh toán thành công trên **VNPay Sandbox**.
   4. Quay lại trình duyệt chính của `minhanh@petcare.vn` → F5 trang `/affiliate`.

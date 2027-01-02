@@ -286,7 +286,8 @@ public final class AdminDtos {
 
     public record FunnelStageDto(String key, int sessions, double conversionPct, double dropOffPct) {}
 
-    public record ConversionFunnelDto(List<FunnelStageDto> stages, double overallConversionPct) {}
+    public record ConversionFunnelDto(List<FunnelStageDto> stages, double overallConversionPct,
+        int convertedSessions, double purchaseRatePct) {}
 
     public record AdminAnalyticsOverviewDto(
         AnalyticsKpisDto kpis,

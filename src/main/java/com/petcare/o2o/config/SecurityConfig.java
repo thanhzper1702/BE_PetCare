@@ -146,7 +146,7 @@ public class SecurityConfig {
         CorsConfiguration config = new CorsConfiguration();
         List<String> origins = appProperties.cors() != null && appProperties.cors().allowedOrigins() != null
             ? appProperties.cors().allowedOrigins()
-            : List.of("http://localhost:5173");
+            : List.of("http://localhost:3000");
         config.setAllowedOrigins(origins);
         config.setAllowedMethods(List.of("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"));
         config.setAllowedHeaders(List.of("*"));

@@ -62,6 +62,18 @@ class TrackingAndAffiliateIntegrationTest {
     }
 
     @Test
+    void rawUrlsNeverReachAnalyticsMetadata() throws Exception {
+        String eventId = "evt-" + UUID.randomUUID();
+        mockMvc.perform(post("/api/events/batch").contentType(MediaType.APPLICATION_JSON).content("""
+            {"events":[{"eventId":"%s","eventName":"page_view","sessionId":"session123",
+              "pagePath":"/san-pham?sig=private","metadata":{"search":"?sig=private","category":"FOOD","sig":"private"}}]}
+            """.formatted(eventId))).andExpect(status().isAccepted());
+        var event = trackingEventRepository.findAll().stream().filter(e -> eventId.equals(e.getEventId())).findFirst().orElseThrow();
+        assertThat(event.getPagePath()).isEqualTo("/san-pham");
+        assertThat(event.getMetadataJson()).contains("FOOD").doesNotContain("private", "search", "sig");
+    }
+
+    @Test
     void trackingBatchAcceptsFrontendTimestampDeduplicatesAndFlagsBurstClicks() throws Exception {
         String eventId1 = "evt-" + UUID.randomUUID();
         String eventIdPurchase = "evt-pur-" + UUID.randomUUID();

@@ -472,6 +472,7 @@ public class CheckoutService {
         order.setRefCode(finalRefCode);
         order.setReferrerUserId(referrerUserId);
         order.setSessionId(sessionId);
+        if (req.attribution() != null) order.setAnalyticsIds(req.attribution().gaClientId(), req.attribution().gaSessionId());
         order.setCommissionAmount(
             referrerUserId != null
                 ? order.getTotalAmount().multiply(AFFILIATE_RATE).setScale(0, RoundingMode.HALF_UP)

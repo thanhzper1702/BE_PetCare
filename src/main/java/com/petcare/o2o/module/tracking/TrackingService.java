@@ -31,12 +31,16 @@ public class TrackingService {
     private final SecurityAuditService securityAuditService;
     private final ObjectMapper objectMapper;
 
+    private final org.springframework.context.ApplicationEventPublisher events;
+
     public TrackingService(
+        org.springframework.context.ApplicationEventPublisher events,
         TrackingEventRepository trackingEventRepository,
         SecurityAuditService securityAuditService,
         ObjectMapper objectMapper
     ) {
         this.trackingEventRepository = trackingEventRepository;
+        this.events = events;
         this.securityAuditService = securityAuditService;
         this.objectMapper = objectMapper;
     }
@@ -69,6 +73,7 @@ public class TrackingService {
         event.setUtmCampaign(order.getUtmCampaign());
         event.setRefCode(order.getRefCode());
         trackingEventRepository.save(event);
+        if (order.getGaClientId() != null) events.publishEvent(new GaPurchaseSender.Purchase(order));
     }
 
     @Transactional
@@ -134,7 +139,8 @@ public class TrackingService {
             entity.setOccurredAt(occurredAt);
             entity.setSessionId(truncate(input.sessionId().trim(), 100));
             entity.setUserId(resolvedUserId);
-            entity.setPagePath(truncate(blankToDefault(input.pagePath(), "/"), 300));
+            String path = blankToDefault(input.pagePath(), "/").split("[?#]", 2)[0];
+            entity.setPagePath(truncate(path, 300));
             entity.setEntityType(truncate(blankToNull(input.entityType()), 40));
             entity.setEntityId(truncate(blankToNull(input.entityId()), 100));
             entity.setOrderId(truncate(blankToNull(input.orderId()), 100));
@@ -210,12 +216,17 @@ public class TrackingService {
         }
     }
 
-    private String serializeMetadata(Object metadata) {
+    private String serializeMetadata(java.util.Map<String, Object> metadata) {
         if (metadata == null) {
             return null;
         }
         try {
-            return truncate(objectMapper.writeValueAsString(metadata), 2000);
+            var safe = new java.util.HashMap<String, Object>();
+            for (String key : List.of("category", "brand", "quantity", "goToBooking", "itemCount", "isCrossSell", "branchId", "serviceId", "voucherCode")) {
+                Object value = metadata.get(key);
+                if (value instanceof Boolean || value instanceof Number || value instanceof String s && s.length() <= 120 && !s.matches(".*[?&=@].*")) safe.put(key, value);
+            }
+            return safe.isEmpty() ? null : objectMapper.writeValueAsString(safe);
         } catch (JsonProcessingException ex) {
             return null;
         }

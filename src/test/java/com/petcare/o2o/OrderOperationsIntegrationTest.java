@@ -77,6 +77,28 @@ class OrderOperationsIntegrationTest {
     }
 
     @Test
+    @org.springframework.transaction.annotation.Transactional
+    void customerCanShareOwnOrderWithoutTextAndReadItBack() throws Exception {
+        var order = data(checkout("COD", true, false).andExpect(status().isCreated()));
+        String id = order.path("orderId").asText();
+        String path = "/api/support-chat/customer/";
+        mvc.perform(get(path + "recent-orders").header("Authorization", customer))
+            .andExpect(status().isOk()).andExpect(jsonPath("$[0].orderId").value(id))
+            .andExpect(jsonPath("$[0].shippingAddress").doesNotExist());
+        String payload = json.writeValueAsString(Map.of("clientMessageId", UUID.randomUUID(), "attachedOrderId", id));
+        mvc.perform(post(path + "messages").header("Authorization", customer).contentType(JSON).content(payload))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.attachedOrder.orderId").value(id));
+        mvc.perform(get(path + "messages").header("Authorization", customer))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.messages[-1].attachedOrder.orderId").value(id));
+        var other = mvc.perform(post("/api/auth/register").contentType(JSON).content(json.writeValueAsString(
+            Map.of("email", UUID.randomUUID() + "@example.invalid", "fullName", "Test Other",
+                   "password", "Test12345!", "phone", "0901212419")))).andExpect(status().isCreated());
+        mvc.perform(post(path + "messages").header("Authorization", "Bearer " + data(other).path("accessToken").asText())
+            .contentType(JSON).content(payload)).andExpect(status().isBadRequest());
+        mvc.perform(patch("/api/orders/" + id + "/cancel").header("Authorization", customer)).andExpect(status().isOk());
+    }
+
+    @Test
     void codHasOneCollectionAndReturnRestoresStockOnce() throws Exception {
         int initial = stock();
         JsonNode result = data(checkout("COD", true, false).andExpect(status().isCreated()));

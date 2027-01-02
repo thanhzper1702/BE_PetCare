@@ -94,6 +94,8 @@ public final class OrderDtos {
 
     public record AttributionRequest(
         String sessionId,
+        String gaClientId,
+        String gaSessionId,
         String utmSource,
         String utmMedium,
         String utmCampaign,
