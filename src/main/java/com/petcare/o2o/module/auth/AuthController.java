@@ -62,4 +62,13 @@ public class AuthController {
     ) {
         return authService.changePassword(principal, request, httpReq);
     }
+
+    @PostMapping("/logout")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void logout(
+        @AuthenticationPrincipal UserPrincipal principal,
+        HttpServletRequest httpReq
+    ) {
+        authService.logout(principal, httpReq);
+    }
 }

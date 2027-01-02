@@ -218,6 +218,32 @@ public class AuthService {
         return new ChangePasswordResponse(true, "Đã cập nhật mật khẩu mới thành công!", refreshedToken);
     }
 
+    @Transactional
+    public void logout(UserPrincipal principal, HttpServletRequest httpReq) {
+        if (principal == null || principal.getId() == null) {
+            return;
+        }
+        User user = userRepository.findById(principal.getId()).orElse(null);
+        if (user == null) {
+            userSessionValidator.evict(principal.getId());
+            return;
+        }
+
+        user.bumpTokenVersion();
+        userRepository.saveAndFlush(user);
+        userSessionValidator.evict(user.getId());
+
+        securityAuditService.recordInCurrentTx(
+            user.getId(),
+            "LOGOUT",
+            IpUtils.extractClientIp(httpReq),
+            IpUtils.extractUserAgent(httpReq),
+            "SUCCESS",
+            false,
+            "Đăng xuất và thu hồi JWT hiện tại (tokenVersion=" + user.getTokenVersion() + ")"
+        );
+    }
+
     private UserPrincipal toPrincipal(User user) {
         return new UserPrincipal(
             user.getId(),

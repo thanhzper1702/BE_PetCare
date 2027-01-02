@@ -5,6 +5,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.head;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.options;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -233,5 +234,104 @@ class AuthAndSecurityIntegrationTest {
             }
         }
         assertThat(foundBruteIp).isTrue();
+    }
+
+    @Test
+    void logoutRevokesJwtImmediatelyAndWritesAuditLog() throws Exception {
+        String uniqueEmail = "logout_sec_" + System.nanoTime() + "@petcare.vn";
+        MvcResult regRes = mockMvc.perform(post("/api/auth/register")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                    {
+                      "fullName": "Logout Test User",
+                      "email": "%s",
+                      "phone": "0912345678",
+                      "password": "password123"
+                    }
+                    """.formatted(uniqueEmail)))
+            .andExpect(status().isCreated())
+            .andReturn();
+
+        String token = objectMapper.readTree(regRes.getResponse().getContentAsString())
+            .get("accessToken").asText();
+
+        mockMvc.perform(get("/api/auth/me")
+                .header("Authorization", "Bearer " + token))
+            .andExpect(status().isOk());
+
+        mockMvc.perform(post("/api/auth/logout")
+                .header("Authorization", "Bearer " + token))
+            .andExpect(status().isNoContent());
+
+        // Old JWT must be rejected immediately after server-side tokenVersion bump
+        mockMvc.perform(get("/api/auth/me")
+                .header("Authorization", "Bearer " + token))
+            .andExpect(status().isUnauthorized());
+
+        String adminToken = loginAndGetToken("admin@petcare.vn", "password123");
+        MvcResult auditRes = mockMvc.perform(get("/api/admin/audit-logs?page=1&pageSize=20")
+                .header("Authorization", "Bearer " + adminToken))
+            .andExpect(status().isOk())
+            .andReturn();
+        JsonNode items = objectMapper.readTree(auditRes.getResponse().getContentAsString()).get("items");
+        boolean foundLogout = false;
+        for (JsonNode item : items) {
+            if ("LOGOUT".equals(item.get("action").asText())) {
+                foundLogout = true;
+                break;
+            }
+        }
+        assertThat(foundLogout).isTrue();
+    }
+
+    @Test
+    void passwordChangeRevokesOldTokenAndSecurityHeadersArePresent() throws Exception {
+        String uniqueEmail = "pw_sec_" + System.nanoTime() + "@petcare.vn";
+        MvcResult regRes = mockMvc.perform(post("/api/auth/register")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                    {
+                      "fullName": "Password Test User",
+                      "email": "%s",
+                      "phone": "0912345679",
+                      "password": "oldPassword123"
+                    }
+                    """.formatted(uniqueEmail)))
+            .andExpect(status().isCreated())
+            .andExpect(header().string("X-Content-Type-Options", "nosniff"))
+            .andExpect(header().string("X-Frame-Options", "DENY"))
+            .andExpect(header().string("Referrer-Policy", "strict-origin-when-cross-origin"))
+            .andReturn();
+
+        String oldToken = objectMapper.readTree(regRes.getResponse().getContentAsString())
+            .get("accessToken").asText();
+
+        MvcResult changeRes = mockMvc.perform(put("/api/auth/password")
+                .header("Authorization", "Bearer " + oldToken)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                    {"currentPassword": "oldPassword123", "newPassword": "newPassword456"}
+                    """))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.updated").value(true))
+            .andExpect(jsonPath("$.accessToken").isNotEmpty())
+            .andReturn();
+
+        String newToken = objectMapper.readTree(changeRes.getResponse().getContentAsString())
+            .get("accessToken").asText();
+
+        // Old token revoked immediately; tampered token rejected; new token valid
+        mockMvc.perform(get("/api/auth/me")
+                .header("Authorization", "Bearer " + oldToken))
+            .andExpect(status().isUnauthorized());
+
+        mockMvc.perform(get("/api/auth/me")
+                .header("Authorization", "Bearer " + newToken + "tampered"))
+            .andExpect(status().isUnauthorized());
+
+        mockMvc.perform(get("/api/auth/me")
+                .header("Authorization", "Bearer " + newToken))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.email").value(uniqueEmail));
     }
 }
