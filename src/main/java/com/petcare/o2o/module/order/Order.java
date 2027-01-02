@@ -150,6 +150,18 @@ public class Order {
     @Column(name = "session_id", length = 100)
     private String sessionId;
 
+    @Column(name = "ga_client_id", length = 64)
+    private String gaClientId;
+    @Column(name = "ga_session_id", length = 18)
+    private String gaSessionId;
+
+    public void setAnalyticsIds(String client, String session) {
+        gaClientId = client != null && client.matches("[0-9]{1,30}[.][0-9]{1,30}") ? client : null;
+        gaSessionId = session != null && session.matches("[1-9][0-9]{0,17}") ? session : null;
+    }
+    public String getGaClientId() { return gaClientId; }
+    public String getGaSessionId() { return gaSessionId; }
+
     @Column(name = "commission_amount", nullable = false, precision = 14, scale = 2)
     private BigDecimal commissionAmount = BigDecimal.ZERO;
 

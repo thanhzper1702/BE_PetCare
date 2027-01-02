@@ -65,7 +65,11 @@ final class ConversionFunnel {
                 percentage(previous - totals[index], previous)
             ));
         }
-        return new ConversionFunnelDto(stages, percentage(totals[STAGES.size() - 1], totals[0]));
+        // Quick purchases can skip the detail screen. Count each visited session only once.
+        int converted = (int) ordersByReference.values().stream().map(Order::getSessionId)
+            .filter(progress::containsKey).distinct().count();
+        return new ConversionFunnelDto(stages, percentage(totals[STAGES.size() - 1], totals[0]),
+            converted, percentage(converted, totals[0]));
     }
 
     private static boolean matchesOrder(TrackingEvent event, Map<String, Order> ordersByReference) {

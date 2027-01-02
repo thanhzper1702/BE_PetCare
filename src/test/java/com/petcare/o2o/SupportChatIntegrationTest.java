@@ -56,6 +56,22 @@ class SupportChatIntegrationTest {
     }
 
     @Test
+    void frontendContractsExposeOrderPickerMediaAndPurchaseRate() throws Exception {
+        mvc.perform(get("/v3/api-docs").with(user(admin)))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.paths['/api/support-chat/customer/recent-orders'].get").exists())
+            .andExpect(jsonPath("$.paths['/api/media/config'].get").exists())
+            .andExpect(jsonPath("$.paths['/api/media/presign'].post").exists())
+            .andExpect(jsonPath("$.components.schemas.SendMessage.properties.attachedOrderId").exists())
+            .andExpect(jsonPath("$.components.schemas.Message.properties.attachedOrder").exists())
+            .andExpect(jsonPath("$.components.schemas.Message.properties.attachments").exists())
+            .andExpect(jsonPath("$.components.schemas.CreateReviewRequest.properties.media").exists())
+            .andExpect(jsonPath("$.components.schemas.UpdateReviewRequest.properties.media").exists())
+            .andExpect(jsonPath("$.components.schemas.ReviewItemDto.properties.media").exists())
+            .andExpect(jsonPath("$.components.schemas.ConversionFunnelDto.properties.purchaseRatePct").exists());
+    }
+
+    @Test
     void staffAcrossBranchesAndAdminReplyWithSenderIdentityAndIndependentReadMarkers() throws Exception {
         mvc.perform(get(CUSTOMER).with(user(customer)))
             .andExpect(status().isOk())

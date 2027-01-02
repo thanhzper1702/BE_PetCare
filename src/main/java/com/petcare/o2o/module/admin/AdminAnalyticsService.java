@@ -508,10 +508,14 @@ public class AdminAnalyticsService {
         List<RevenuePointDto> points = new ArrayList<>();
         BigDecimal prevElapsedRev = null;
 
+        // Buckets are chronological and disjoint. Scan orders once after sorting.
+        List<Order> chronological = validOrders.stream().sorted(Comparator.comparing(Order::getCreatedAt)).toList();
+        int cursor = 0;
         for (TimeBucket b : window.buckets()) {
-            List<Order> bucketOrders = validOrders.stream()
-                .filter(o -> !o.getCreatedAt().isBefore(b.start()) && !o.getCreatedAt().isAfter(b.endInclusive()))
-                .toList();
+            while (cursor < chronological.size() && chronological.get(cursor).getCreatedAt().isBefore(b.start())) cursor++;
+            int first = cursor;
+            while (cursor < chronological.size() && !chronological.get(cursor).getCreatedAt().isAfter(b.endInclusive())) cursor++;
+            List<Order> bucketOrders = chronological.subList(first, cursor);
 
             boolean treatAsFuture = b.isFuture() && bucketOrders.isEmpty();
             if (treatAsFuture) {
